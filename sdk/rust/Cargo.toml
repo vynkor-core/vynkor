@@ -1,1 +1,10 @@
+[package]
+name = "veyron-sdk"
+version = "0.1.0"
+edition = "2021"
 
+[dependencies]
+veyron = { path = "../.." }
+tokio = { version = "1", features = ["full"] }
+prost = "0.13"
+crc32fast = "1"
