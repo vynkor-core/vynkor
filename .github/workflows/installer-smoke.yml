@@ -1,0 +1,32 @@
+name: Installer smoke test
+
+# The public one-liner against the latest release, on a clean machine.
+# Catches a broken latest release, registry or installer between tags
+# (docs/RELEASING.md, "Verify"); before this it was only checked by hand.
+on:
+  schedule:
+    - cron: "17 6 * * 1"   # Mondays 06:17 UTC
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - scripts/installer-smoke.sh
+      - .github/workflows/installer-smoke.yml
+
+permissions:
+  contents: read
+
+jobs:
+  smoke:
+    name: install.sh on ubuntu:24.04
+    runs-on: ubuntu-latest
+    container: ubuntu:24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install curl
+        run: apt-get update -qq && apt-get install -y -qq curl ca-certificates
+      - name: Run as a fresh non-root user
+        run: |
+          useradd -m smoke
+          install -m 0755 scripts/installer-smoke.sh /home/smoke/installer-smoke.sh
+          su - smoke -c ./installer-smoke.sh
