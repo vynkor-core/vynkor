@@ -13,6 +13,39 @@ use std::path::PathBuf;
 use tls::TlsCmd;
 use token::TokenCmd;
 
+/// Default for every `--config`: `$VYN_CONFIG` > `./config.yaml` when it
+/// exists (dev checkouts) > `~/.config/vyn/config.yaml`, the file the
+/// installer seeds and `vynm` reads. Same chain as vynm's
+/// `effective_config_path`, so both tools pick the same file
+/// (docs/VYN_PRODUCT_LAYOUT.md §2). An explicit `--config` always wins.
+pub fn default_config_path() -> String {
+    resolve_config_path(
+        std::env::var("VYN_CONFIG").ok(),
+        std::path::Path::new("config.yaml").exists(),
+        std::env::var("HOME").ok(),
+    )
+}
+
+fn resolve_config_path(
+    env: Option<String>,
+    cwd_config_exists: bool,
+    home: Option<String>,
+) -> String {
+    if let Some(p) = env.filter(|p| !p.is_empty()) {
+        return p;
+    }
+    if cwd_config_exists {
+        return "config.yaml".to_string();
+    }
+    match home {
+        Some(h) => PathBuf::from(h)
+            .join(".config/vyn/config.yaml")
+            .to_string_lossy()
+            .into_owned(),
+        None => "config.yaml".to_string(),
+    }
+}
+
 #[derive(Parser)]
 #[command(name = "vyn", about = "vynkor kernel control", version = env!("CARGO_PKG_VERSION"))]
 pub struct Cli {
@@ -27,7 +60,7 @@ pub enum Commands {
         #[command(subcommand)]
         cmd: PluginCmd,
 
-        #[arg(short, long, default_value = "config.yaml")]
+        #[arg(short, long, default_value_t = default_config_path())]
         config: String,
 
         /// JWT bearer token for a secured kernel. Falls back to VYN_JWT_TOKEN.
@@ -37,7 +70,7 @@ pub enum Commands {
     /// List devices ever seen by the kernel (D-04) — identity, os, state,
     /// last seen, capabilities.
     Devices {
-        #[arg(short, long, default_value = "config.yaml")]
+        #[arg(short, long, default_value_t = default_config_path())]
         config: String,
 
         /// JWT bearer token for a secured kernel. Falls back to VYN_JWT_TOKEN.
@@ -51,7 +84,7 @@ pub enum Commands {
         #[command(subcommand)]
         cmd: TokenCmd,
 
-        #[arg(short, long, default_value = "config.yaml")]
+        #[arg(short, long, default_value_t = default_config_path())]
         config: String,
     },
     /// Pair a remote device agent by QR code (D-14 companion) — render a
@@ -61,7 +94,7 @@ pub enum Commands {
         #[command(subcommand)]
         cmd: DeviceCmd,
 
-        #[arg(short, long, default_value = "config.yaml")]
+        #[arg(short, long, default_value_t = default_config_path())]
         config: String,
     },
     /// Inspect the gateway's TLS material (CD-08) — served cert and its
@@ -70,7 +103,7 @@ pub enum Commands {
         #[command(subcommand)]
         cmd: TlsCmd,
 
-        #[arg(short, long, default_value = "config.yaml")]
+        #[arg(short, long, default_value_t = default_config_path())]
         config: String,
     },
     /// Start the kernel daemon (background by default, --foreground to stay attached).
@@ -81,7 +114,7 @@ pub enum Commands {
         #[arg(short, long)]
         port: Option<u16>,
 
-        #[arg(short, long, default_value = "config.yaml")]
+        #[arg(short, long, default_value_t = default_config_path())]
         config: String,
 
         #[arg(short, long)]
@@ -110,12 +143,12 @@ pub enum Commands {
 
     /// Stop the running kernel daemon.
     Stop {
-        #[arg(short, long, default_value = "config.yaml")]
+        #[arg(short, long, default_value_t = default_config_path())]
         config: String,
     },
     /// Stop and start the kernel daemon.
     Restart {
-        #[arg(short, long, default_value = "config.yaml")]
+        #[arg(short, long, default_value_t = default_config_path())]
         config: String,
 
         #[arg(short, long)]
@@ -123,7 +156,7 @@ pub enum Commands {
     },
     /// Show kernel status — pid, uptime, supervised plugin count.
     Status {
-        #[arg(short, long, default_value = "config.yaml")]
+        #[arg(short, long, default_value_t = default_config_path())]
         config: String,
     },
     /// Print the last N lines of the kernel log file.
@@ -131,7 +164,7 @@ pub enum Commands {
         #[arg(short, long, default_value = "20")]
         lines: usize,
 
-        #[arg(short, long, default_value = "config.yaml")]
+        #[arg(short, long, default_value_t = default_config_path())]
         config: String,
     },
     /// Generate shell completion scripts for the given shell.
@@ -149,4 +182,38 @@ pub enum Commands {
         #[arg(allow_hyphen_values = true, trailing_var_arg = true)]
         args: Vec<String>,
     },
+}
+
+#[cfg(test)]
+mod config_path_tests {
+    use super::resolve_config_path;
+
+    #[test]
+    fn env_wins_over_everything() {
+        let p = resolve_config_path(Some("/etc/vyn.yaml".into()), true, Some("/home/u".into()));
+        assert_eq!(p, "/etc/vyn.yaml");
+    }
+
+    #[test]
+    fn empty_env_is_ignored() {
+        let p = resolve_config_path(Some(String::new()), false, Some("/home/u".into()));
+        assert_eq!(p, "/home/u/.config/vyn/config.yaml");
+    }
+
+    #[test]
+    fn cwd_config_beats_xdg_when_present() {
+        let p = resolve_config_path(None, true, Some("/home/u".into()));
+        assert_eq!(p, "config.yaml");
+    }
+
+    #[test]
+    fn falls_back_to_xdg_product_config() {
+        let p = resolve_config_path(None, false, Some("/home/u".into()));
+        assert_eq!(p, "/home/u/.config/vyn/config.yaml");
+    }
+
+    #[test]
+    fn no_home_keeps_legacy_default() {
+        assert_eq!(resolve_config_path(None, false, None), "config.yaml");
+    }
 }
