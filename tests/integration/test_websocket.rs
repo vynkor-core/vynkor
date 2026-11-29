@@ -127,7 +127,7 @@ async fn ws_client_registers_and_receives_ack() {
     reg_env.encode(&mut buf).unwrap();
     let frame = build_frame("kernel", &buf);
 
-    ws.send(WsMsg::Binary(frame)).await.expect("WS send failed");
+    ws.send(WsMsg::binary(frame)).await.expect("WS send failed");
 
     let reply = timeout(Duration::from_secs(3), ws.next())
         .await
@@ -168,14 +168,14 @@ async fn ws_rejects_compressed_and_fragmented_inbound_frames() {
     const FLAG_COMPRESSED: u16 = 0x0002;
     const FLAG_FRAGMENTED: u16 = 0x0004;
 
-    ws.send(WsMsg::Binary(build_frame_with_flags(
+    ws.send(WsMsg::binary(build_frame_with_flags(
         "kernel",
         b"not actually compressed",
         FLAG_COMPRESSED,
     )))
     .await
     .expect("WS send failed");
-    ws.send(WsMsg::Binary(build_frame_with_flags(
+    ws.send(WsMsg::binary(build_frame_with_flags(
         "kernel",
         b"not actually a fragment",
         FLAG_FRAGMENTED,
@@ -197,7 +197,7 @@ async fn ws_rejects_compressed_and_fragmented_inbound_frames() {
     };
     let mut buf = Vec::new();
     reg_env.encode(&mut buf).unwrap();
-    ws.send(WsMsg::Binary(build_frame("kernel", &buf)))
+    ws.send(WsMsg::binary(build_frame("kernel", &buf)))
         .await
         .expect("WS send failed");
 
@@ -251,7 +251,7 @@ async fn ws_mac_tagged_frames_accepted_on_secured_kernel() {
     };
     let mut reg_buf = Vec::new();
     reg_env.encode(&mut reg_buf).unwrap();
-    ws.send(WsMsg::Binary(build_frame("kernel", &reg_buf)))
+    ws.send(WsMsg::binary(build_frame("kernel", &reg_buf)))
         .await
         .unwrap();
 
@@ -292,7 +292,7 @@ async fn ws_mac_tagged_frames_accepted_on_secured_kernel() {
     };
     let mut ping_buf = Vec::new();
     ping_env.encode(&mut ping_buf).unwrap();
-    ws.send(WsMsg::Binary(build_mac_frame("kernel", &ping_buf, &key)))
+    ws.send(WsMsg::binary(build_mac_frame("kernel", &ping_buf, &key)))
         .await
         .unwrap();
 
@@ -346,7 +346,7 @@ async fn ws_untagged_frames_rejected_on_secured_kernel() {
     };
     let mut reg_buf = Vec::new();
     reg_env.encode(&mut reg_buf).unwrap();
-    ws.send(WsMsg::Binary(build_frame("kernel", &reg_buf)))
+    ws.send(WsMsg::binary(build_frame("kernel", &reg_buf)))
         .await
         .unwrap();
 
@@ -363,7 +363,7 @@ async fn ws_untagged_frames_rejected_on_secured_kernel() {
     let mut ping_buf = Vec::new();
     ping_env.encode(&mut ping_buf).unwrap();
     let _ = ws
-        .send(WsMsg::Binary(build_frame("kernel", &ping_buf)))
+        .send(WsMsg::binary(build_frame("kernel", &ping_buf)))
         .await;
 
     // Expect no Pong: connection is closed or times out
@@ -392,7 +392,7 @@ async fn ws_closed_after_max_parse_errors() {
     // 44 bytes with bad magic — parse_frame returns Err on each
     let bad_frame = vec![0xFFu8; 44];
     for _ in 0..16 {
-        if ws.send(WsMsg::Binary(bad_frame.clone())).await.is_err() {
+        if ws.send(WsMsg::binary(bad_frame.clone())).await.is_err() {
             // connection already closed before we sent all 16 — budget works
             let _ = _shutdown.send(());
             return;
@@ -440,7 +440,7 @@ async fn register_and_get_nonce(
     };
     let mut buf = Vec::new();
     reg_env.encode(&mut buf).unwrap();
-    ws.send(WsMsg::Binary(build_frame("kernel", &buf)))
+    ws.send(WsMsg::binary(build_frame("kernel", &buf)))
         .await
         .unwrap();
 
@@ -540,7 +540,7 @@ async fn ws_client_that_registers_survives_the_deadline() {
     };
     let mut ping_buf = Vec::new();
     ping_env.encode(&mut ping_buf).unwrap();
-    ws.send(WsMsg::Binary(build_mac_frame("kernel", &ping_buf, &key)))
+    ws.send(WsMsg::binary(build_mac_frame("kernel", &ping_buf, &key)))
         .await
         .unwrap();
 
@@ -596,7 +596,7 @@ async fn per_device_token_registers_device_plugin_end_to_end() {
     };
     let mut buf = Vec::new();
     reg_env.encode(&mut buf).unwrap();
-    ws0.send(WsMsg::Binary(build_frame("kernel", &buf)))
+    ws0.send(WsMsg::binary(build_frame("kernel", &buf)))
         .await
         .unwrap();
     let ack_data = match timeout(Duration::from_secs(3), ws0.next())
@@ -645,7 +645,7 @@ async fn per_device_token_registers_device_plugin_end_to_end() {
     };
     let mut ping_buf = Vec::new();
     ping_env.encode(&mut ping_buf).unwrap();
-    ws.send(WsMsg::Binary(build_mac_frame("kernel", &ping_buf, &key)))
+    ws.send(WsMsg::binary(build_mac_frame("kernel", &ping_buf, &key)))
         .await
         .unwrap();
 
