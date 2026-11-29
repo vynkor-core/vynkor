@@ -27,12 +27,19 @@
   release asset (#103, #105; vynkor-manager #37, #38). Runbook and lessons:
   `docs/RELEASING.md`. Process: `docs/ENGINEERING_WORKFLOW.md`.
 - [ ] Bump release actions off Node 20 (upload/download-artifact,
-  attest-build-provenance) — exercise publish with an `-rc` tag.
+  attest-build-provenance) — exercise publish with an `-rc` tag. Bumped
+  (upload-artifact v7, download-artifact v8, attest-build-provenance v4, also
+  in vynkor-manager); the `-rc` publish run is still to do.
 - [ ] AUR `PKGBUILD` from the release archives (V-19.3).
-- [ ] **Scheduled installer smoke test** — weekly workflow: clean
+- [x] **Scheduled installer smoke test** — weekly workflow: clean
   `ubuntu:24.04` → public one-liner → `vyn start` → `vyn status` →
-  `vynm search`. Catches a broken latest release, registry or installer
-  between tags (today this is only checked by hand, `docs/RELEASING.md` §5).
+  `vynm search`. `installer-smoke.yml` + `scripts/installer-smoke.sh` (#166).
+- [x] **Plain `vyn start` after the installer** — the installer seeds
+  `~/.config/vyn/config.yaml`, but `vyn` defaulted to `./config.yaml` and
+  refused to start (found by the smoke test). `--config` now defaults through
+  `$VYN_CONFIG` > `./config.yaml` > `~/.config/vyn/config.yaml`, the same chain
+  as vynm (#165). Still open: `vyn status` naming the loaded file and warning
+  when a cwd file shadows the XDG one (VYN_PRODUCT_LAYOUT §2).
 - [ ] **macOS decision** — sandbox is Linux-only; ship a no-sandbox `vyn`
   for macOS or keep "build from source"? Decide before adding a target.
 - [ ] **Curated release notes / CHANGELOG** — releases use
@@ -44,8 +51,12 @@ Open work outside this repo's phases, so it is not lost between sessions.
 Owner repo in bold.
 
 **Distribution**
-- [ ] **vynkor-manager**: bump `vynkor-wire` 0.0.2 → 0.0.4 (kernel is on
-  proto 1.7 / wire 0.0.4; manager still parses manifests with the old crate).
+- [x] **vynkor-manager**: bump `vynkor-wire` 0.0.2 → 0.0.4 (manager is on
+  `vynkor-wire = 0.0.4`).
+- [ ] **prost 0.14 across the stack** — vynkor-wire 0.0.5 (develop) and
+  vynkor-sdk 0.0.6 (vynkor-sdk #20, draft) are ready but not yet on
+  crates.io; then kernel vynkor #163 (draft) and the plugins (`mqtt` pins
+  prost 0.13 itself). Publish order: wire → sdk → kernel/plugins.
 - [ ] **vynkor-manager**: publish 0.1.x to crates.io (README no longer
   promises it; `cargo install --git` is the documented fallback).
 - [ ] **vynkor-sdk / vynkor-sdk-python**: write down the release procedure
@@ -70,14 +81,9 @@ registry, review abuse controls, publish pipeline. Full list:
   deployed and the demo exists.
 
 **Community hygiene**
-- [ ] `CONTRIBUTING.md` in the other repos — only the kernel has one on its
-  default branch (vynkor-plugins has one on `main`, not on `develop`). A short
-  file per repo linking `docs/ENGINEERING_WORKFLOW.md` is enough.
-- [ ] Issue templates missing in vynkor-sdk-cpp, vynkor-sdk-python,
-  vynkor-web, vynkor-client-android (present in the other five).
-- [ ] PR template (`.github/pull_request_template.md`) with the
-  Why / What / Verification / Not verified sections from
-  `docs/ENGINEERING_WORKFLOW.md` §3 — no repo has one.
+- [x] `CONTRIBUTING.md`, issue templates and a PR template (Why / What /
+  Verification / Not verified / After merge) for every repo without its own:
+  org-wide defaults in `vynkor-core/.github` (#1).
 
 **Correctness / security (before announcing)** — recorded 2026-09-28
 - [x] **vynkor**: revocation reaches live sessions — an open device WS
@@ -89,18 +95,19 @@ registry, review abuse controls, publish pipeline. Full list:
   only saw "action not found". Now the response `error` names the providers
   (`action X is ambiguous: declared by a, b`, status still
   `ACTION_NOT_FOUND`, no wire change) and the registry warns at registration.
-- [ ] **vynkor-plugins**: `stt`, `tts` and `speech` declare the same actions —
-  installing two of them makes those actions uncallable. Mark `stt`/`tts`
-  deprecated in the registry.
+- [x] **vynkor-plugins**: `stt`, `tts` and `speech` declare the same actions —
+  `stt`/`tts` are `"status": "deprecated"` ("(legacy)") in `registry.json`.
 - [ ] **vynkor-plugins**: `speech` not verified under `sandbox: true`;
   `email` runs `sandbox: false`.
 
-- [ ] **vynkor-wire**: fix the `ActionResponseChunk` proto comment ("stream
-  is terminated by the existing ActionResponse") — streams end with
-  `SessionClose`; sync to the SDKs with the next wire release.
-- [ ] **vynkor-sdk**: `ws_kernel_integration::ws_sdk_secured_jwt_and_mac_roundtrip`
-  fails locally ("ResetWithoutClosingHandshake") against kernel builds
-  from 2026-09-26 on; CI skips it (no kernel binary). Investigate.
+- [x] **vynkor-wire**: `ActionResponseChunk` proto comment now describes the
+  real contract (OK opens, chunks, `SessionClose` ends) — vynkor-wire #28,
+  synced to vynkor-sdk-cpp #10 / vynkor-sdk-python #12; ships with wire 0.0.5.
+- [x] **vynkor-sdk**: `ws_sdk_secured_jwt_and_mac_roundtrip` — the test still
+  MAC'd with the master secret after E-01 (e525746) moved local plugins to
+  `HKDF(jwt_secret, plugin_id)`; the kernel dropped the frame ("frame MAC
+  invalid"). Test fixed and sdk CI now builds the kernel so it can't skip
+  silently (vynkor-sdk #21).
 
 **Testing across repos**
 - [x] **vynkor-client-android**: CI (rust core + JVM unit tests + debug APK),
@@ -152,8 +159,9 @@ action name (`chat_completion`, stt/tts, quotas) lives in `vynkor-plugins`.
 | CD-08 | `docs/TLS.md`, README, SHA-256 fingerprint in pair output + `vyn tls status` | kernel |
 | CD-09 | per-caller quota inside `ai`, keyed by `caller_plugin_id` | vynkor-plugins (`ai`) |
 
-- [ ] CD-00 — strip `api_key_env` from `list_models` output, optional
-      `display_name`, contract test (**vynkor-plugins**; kernel: none).
+- [x] CD-00 — `api_key_env` stripped from `list_models` output,
+      `test_list_models_contract` (ai 0.1.2, vynkor-plugins #118). Optional
+      `display_name` not done (needs a DB column and a source of truth).
 - [x] CD-01 — pairing ticket (**kernel**). SHIPPED 2026-09-25 (d677a02):
       `POST /devices/pair` + `/devices/consume`, `vyn device pair`.
 - [x] CD-02 — per-device keys. **DONE** 2026-09-25 across kernel, SDKs and
@@ -180,8 +188,11 @@ action name (`chat_completion`, stt/tts, quotas) lives in `vynkor-plugins`.
 - [x] Lazy plugins (**kernel**) — 2026-10-28: `lazy: true` plugins start on the
       first call, are stopped after `idle_stop_secs` idle (30 s sweep), and show
       as `dormant` in `list_plugins` / `get_manifest`.
-- [ ] CD-09 — per-caller `chat_completion` quota (**vynkor-plugins**;
-      kernel: none — existing generic `action_caller_*` limits stay).
+- [x] CD-09 — per-caller quota (**vynkor-plugins**; kernel: none):
+      `AI_PLUGIN_CALLER_QUOTA` in ai 0.1.3 (vynkor-plugins #119) — requests
+      and/or tokens per rolling window, keyed by `caller_plugin_id`, exempt
+      list, `ACTION_QUOTA_EXCEEDED`, fails closed on a bad value. Meters
+      `embedding` too (same provider budget).
 
 ## Definition of Done
 
