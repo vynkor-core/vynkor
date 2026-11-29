@@ -88,7 +88,7 @@ type Ws =
     tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>;
 
 async fn send_frame(ws: &mut Ws, bytes: Vec<u8>) {
-    ws.send(WsMsg::Binary(bytes)).await.unwrap();
+    ws.send(WsMsg::binary(bytes)).await.unwrap();
 }
 
 fn mint(device_id: &str) -> String {

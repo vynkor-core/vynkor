@@ -395,7 +395,7 @@ impl Bridge {
             .map_err(|_| BridgeError::Wire(VynkorError::Internal("encode register".into())))?;
         let frame = build_frame("kernel", 0, payload);
         ws_write
-            .send(WsMessage::Binary(frame_to_bytes(&frame)))
+            .send(WsMessage::binary(frame_to_bytes(&frame)))
             .await
             .map_err(BridgeError::from_ws)?;
 
@@ -522,7 +522,7 @@ async fn next_binary(
             .await
             .map_err(|_| BridgeError::Timeout)?;
         match next {
-            Some(Ok(WsMessage::Binary(b))) => return Ok(b),
+            Some(Ok(WsMessage::Binary(b))) => return Ok(b.to_vec()),
             Some(Ok(WsMessage::Close(f))) => return Err(closed(f)),
             None => return Err(BridgeError::Disconnected),
             Some(Ok(_)) => continue,
@@ -533,10 +533,10 @@ async fn next_binary(
 
 /// a host close carries its reason in the code; anything but a MAC refusal
 /// reads as the host going away
-fn closed(frame: Option<CloseFrame<'_>>) -> BridgeError {
+fn closed(frame: Option<CloseFrame>) -> BridgeError {
     match frame {
         Some(f) if u16::from(f.code) == CLOSE_MAC_INVALID => {
-            BridgeError::Rejected(f.reason.into_owned())
+            BridgeError::Rejected(f.reason.to_string())
         }
         _ => BridgeError::Disconnected,
     }
@@ -572,7 +572,7 @@ async fn write_loop(
                 None => break,
             },
             _ = &mut idle => {
-                if ws_write.send(WsMessage::Ping(Vec::new())).await.is_err() {
+                if ws_write.send(WsMessage::Ping(Default::default())).await.is_err() {
                     break;
                 }
                 idle.as_mut().reset(tokio::time::Instant::now() + keepalive);
@@ -594,7 +594,7 @@ async fn write_loop(
             frame.mac = Some(compute_tag(k, &header, &frame.payload));
         }
         if ws_write
-            .send(WsMessage::Binary(frame_to_bytes(&frame)))
+            .send(WsMessage::binary(frame_to_bytes(&frame)))
             .await
             .is_err()
         {
@@ -871,7 +871,7 @@ mod tests {
                 ..Default::default()
             };
             ws_write
-                .send(WsMessage::Binary(frame_to_bytes(&plain_frame(
+                .send(WsMessage::binary(frame_to_bytes(&plain_frame(
                     "client", &ack,
                 ))))
                 .await
@@ -919,7 +919,7 @@ mod tests {
             let header = serialize_header(&event_frame);
             event_frame.mac = Some(compute_tag(&key, &header, &event_frame.payload));
             ws_write
-                .send(WsMessage::Binary(frame_to_bytes(&event_frame)))
+                .send(WsMessage::binary(frame_to_bytes(&event_frame)))
                 .await
                 .unwrap();
 
@@ -935,7 +935,7 @@ mod tests {
             let header = serialize_header(&ping_frame);
             ping_frame.mac = Some(compute_tag(&key, &header, &ping_frame.payload));
             ws_write
-                .send(WsMessage::Binary(frame_to_bytes(&ping_frame)))
+                .send(WsMessage::binary(frame_to_bytes(&ping_frame)))
                 .await
                 .unwrap();
 
@@ -1167,7 +1167,7 @@ mod tests {
             )),
             ..Default::default()
         };
-        ws.send(WsMessage::Binary(frame_to_bytes(&plain_frame(
+        ws.send(WsMessage::binary(frame_to_bytes(&plain_frame(
             "client", &pong,
         ))))
         .await
@@ -1201,7 +1201,7 @@ mod tests {
             })),
             ..Default::default()
         };
-        ws.send(WsMessage::Binary(frame_to_bytes(&plain_frame(
+        ws.send(WsMessage::binary(frame_to_bytes(&plain_frame(
             "client", &ack,
         ))))
         .await
@@ -1276,7 +1276,7 @@ mod tests {
             let mut f = plain_frame("client", &pong);
             f.flags |= FLAG_MAC_PRESENT;
             f.mac = Some(compute_tag(&key, &serialize_header(&f), &f.payload));
-            ws.send(WsMessage::Binary(frame_to_bytes(&f)))
+            ws.send(WsMessage::binary(frame_to_bytes(&f)))
                 .await
                 .unwrap();
             ws
