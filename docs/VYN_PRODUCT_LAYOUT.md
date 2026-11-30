@@ -56,7 +56,8 @@ V-07 the kernel has zero marketplace code and ignores those keys entirely).
    As implemented (vyn and vynm agree): `--config` > `$VYN_CONFIG` >
    `./config.yaml` **when it exists** > `~/.config/vyn/config.yaml`. The cwd
    file is checked before the XDG one so a dev checkout keeps using its own
-   config; the "which file / shadowing" notice in `vyn status` is still open.
+   config. `vyn status` prints the loaded file (`config: <path>`) and, on
+   stderr, a note when a cwd `config.yaml` shadows an existing XDG one.
 
 Registry keys in old locations stay readable for back-compat, marked
 deprecated in docs (removal = stage-4 cleanup at earliest).
