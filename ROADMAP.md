@@ -38,8 +38,8 @@
   `~/.config/vyn/config.yaml`, but `vyn` defaulted to `./config.yaml` and
   refused to start (found by the smoke test). `--config` now defaults through
   `$VYN_CONFIG` > `./config.yaml` > `~/.config/vyn/config.yaml`, the same chain
-  as vynm (#165). Still open: `vyn status` naming the loaded file and warning
-  when a cwd file shadows the XDG one (VYN_PRODUCT_LAYOUT §2).
+  as vynm (#165). `vyn status` names the loaded file and notes when a cwd
+  file shadows the XDG one.
 - [ ] **macOS decision** — sandbox is Linux-only; ship a no-sandbox `vyn`
   for macOS or keep "build from source"? Decide before adding a target.
 - [ ] **Curated release notes / CHANGELOG** — releases use
