@@ -130,6 +130,13 @@ async fn run_kernel(cli: Cli) -> Result<()> {
         Commands::Status { config } => {
             let cfg = load_config(&config)?;
             utils::logging::try_init(&cfg.log_level);
+            let shown = std::fs::canonicalize(&config)
+                .map(|p| p.display().to_string())
+                .unwrap_or_else(|_| config.clone());
+            println!("config: {shown}");
+            if let Some(note) = vynkor::cli::config_shadow_note(&config) {
+                eprintln!("{note}");
+            }
             if is_running(&cfg.pid_file)? {
                 let pid = read_pid(&cfg.pid_file)?;
                 println!("vynkor is running (PID: {})", pid);

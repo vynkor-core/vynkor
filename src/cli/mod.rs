@@ -26,6 +26,38 @@ pub fn default_config_path() -> String {
     )
 }
 
+/// `~/.config/vyn/config.yaml`, when `$HOME` is set.
+fn xdg_config_path(home: Option<String>) -> Option<String> {
+    home.map(|h| {
+        PathBuf::from(h)
+            .join(".config/vyn/config.yaml")
+            .to_string_lossy()
+            .into_owned()
+    })
+}
+
+/// When `vyn` resolved to the cwd `config.yaml` while the product config
+/// also exists, the cwd file silently wins — say so (VYN_PRODUCT_LAYOUT §2).
+pub fn config_shadow_note(resolved: &str) -> Option<String> {
+    shadow_note(
+        resolved,
+        std::env::var_os("VYN_CONFIG").is_some_and(|v| !v.is_empty()),
+        xdg_config_path(std::env::var("HOME").ok()).filter(|p| std::path::Path::new(p).exists()),
+    )
+}
+
+fn shadow_note(resolved: &str, env_set: bool, existing_xdg: Option<String>) -> Option<String> {
+    if env_set || resolved != "config.yaml" {
+        return None;
+    }
+    existing_xdg.map(|xdg| {
+        format!(
+            "note: ./config.yaml in the current directory shadows {xdg}; \
+             pass --config or set VYN_CONFIG to pick one explicitly"
+        )
+    })
+}
+
 fn resolve_config_path(
     env: Option<String>,
     cwd_config_exists: bool,
@@ -37,13 +69,7 @@ fn resolve_config_path(
     if cwd_config_exists {
         return "config.yaml".to_string();
     }
-    match home {
-        Some(h) => PathBuf::from(h)
-            .join(".config/vyn/config.yaml")
-            .to_string_lossy()
-            .into_owned(),
-        None => "config.yaml".to_string(),
-    }
+    xdg_config_path(home).unwrap_or_else(|| "config.yaml".to_string())
 }
 
 #[derive(Parser)]
@@ -210,6 +236,19 @@ mod config_path_tests {
     fn falls_back_to_xdg_product_config() {
         let p = resolve_config_path(None, false, Some("/home/u".into()));
         assert_eq!(p, "/home/u/.config/vyn/config.yaml");
+    }
+
+    #[test]
+    fn shadow_note_only_when_cwd_config_hides_existing_xdg() {
+        let xdg = Some("/home/u/.config/vyn/config.yaml".to_string());
+        assert!(super::shadow_note("config.yaml", false, xdg.clone())
+            .unwrap()
+            .contains("/home/u/.config/vyn/config.yaml"));
+        // VYN_CONFIG chose explicitly, the XDG file is missing, or the
+        // XDG file itself was picked: nothing to say
+        assert!(super::shadow_note("config.yaml", true, xdg.clone()).is_none());
+        assert!(super::shadow_note("config.yaml", false, None).is_none());
+        assert!(super::shadow_note("/home/u/.config/vyn/config.yaml", false, xdg).is_none());
     }
 
     #[test]
