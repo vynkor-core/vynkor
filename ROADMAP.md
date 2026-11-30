@@ -118,14 +118,19 @@ registry, review abuse controls, publish pipeline. Full list:
 **Testing across repos**
 - [x] **vynkor-client-android**: CI (rust core + JVM unit tests + debug APK),
   vynkor-client-android #7.
-- [ ] **vynkor-wire**: golden frames (bytes + expected decode) shared by all
+- [x] **vynkor-wire**: golden frames (bytes + expected decode) shared by all
   three SDKs' CI — checks codec behavior, not just byte-identical `.proto`.
+  `testdata/golden_frames.json` (vynkor-wire #29, vynkor-sdk-cpp #11,
+  vynkor-sdk-python #13).
 - [ ] End-to-end: released kernel → `vynm install` → plugin → action call
   (extend the scheduled installer smoke test).
 
 **Plugin developer experience**
 - [ ] `vynm new <lang>` / `cargo generate` template (plugin.json, CI, test).
-- [ ] SDK ↔ kernel protocol compatibility matrix in one place.
+- [x] SDK ↔ kernel protocol compatibility matrix in one place:
+  `docs/COMPATIBILITY.md`. Writing it showed none of the three SDKs sent
+  `protocol_version`, so the CD-06 check never ran for SDK plugins; fixed
+  in vynkor-sdk #22, vynkor-sdk-cpp #12, vynkor-sdk-python #14.
 
 ## Carried over — Phase 14
 
