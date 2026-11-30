@@ -177,6 +177,7 @@ src/
 docs/
   VYN_PRODUCT_LAYOUT.md  paths & config discovery (authoritative)
   FRAMING.md             flag bits + MAC interaction
+  COMPATIBILITY.md       SDK ↔ kernel protocol matrix
   PLUGIN_REGISTRY_SCHEMA.md  registry.json / plugin.json
   CLIENT_DRIVEN_SPLIT.md client wave split by repo
 ```

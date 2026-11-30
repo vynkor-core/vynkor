@@ -1,0 +1,85 @@
+# SDK ↔ kernel compatibility
+
+One place for "which plugin SDK works with which kernel". Update this file
+whenever `PROTOCOL_VERSION` (vynkor-wire), `MIN_SUPPORTED_PROTOCOL_VERSION`
+(`src/ipc/protocol/mod.rs`) or an SDK release changes.
+
+## How compatibility is decided
+
+- **Protocol version.** A plugin declares `PluginRegister.protocol_version`
+  (`major.minor`). The kernel accepts
+  `[MIN_SUPPORTED_PROTOCOL_VERSION, vynkor_wire::PROTOCOL_VERSION]`, and also
+  a *newer minor of the same major* (logged as a warning): minors are
+  additive under the proto's `reserved` rule and unknown fields are skipped.
+  A different major, a version below the minimum, or a malformed string is
+  rejected with `ERR_PROTOCOL_MISMATCH` (CD-06,
+  `src/ipc/protocol/helpers.rs::check_protocol_version`).
+- **Empty `protocol_version`** is accepted as a legacy plugin (≥ 1.5, since
+  the field shipped after it). SDKs released before 2026-11-30 send it
+  empty, so for them the check above does not run (see the table).
+- **Codec behavior** (framing, compression, fragmentation, MAC, protobuf
+  encoding) is pinned by vynkor-wire's golden frames
+  (`testdata/golden_frames.json`), which the Rust crate generates and the C++
+  and Python SDKs run in CI.
+- **Install-time kernel range.** Separate from the wire protocol: a plugin's
+  registry entry can carry `min_kernel_version` / `max_kernel_version`, which
+  `vynm` checks before installing (`docs/PLUGIN_REGISTRY_SCHEMA.md`).
+
+## Kernel
+
+| Kernel | vynkor-wire | Protocol spoken | Accepts |
+|---|---|---|---|
+| `vyn` 0.1.3 (tag `v0.1.3`) | 0.0.4 | 1.7 | 1.5 – 1.7, newer 1.x minors, empty |
+| `develop` | 0.0.4 (0.0.5 pending, vynkor #163) | 1.7 | 1.5 – 1.7, newer 1.x minors, empty |
+
+vynkor-wire 0.0.5 changes the Rust API (prost 0.14), not the wire: protocol
+stays 1.7.
+
+## SDKs
+
+| SDK | Released | Wire / proto | Sends `protocol_version` | Golden frames in CI |
+|---|---|---|---|---|
+| Rust `vynkor-sdk` | 0.0.5 (crates.io) | vynkor-wire 0.0.4 → 1.7 | from `main` after 0.0.5 (vynkor-sdk #22) | via vynkor-wire |
+| C++ `vynkor-sdk-cpp` | 0.0.1 (tag; build from source) | vendored proto 1.7 | from `main` after 0.0.1 (#12) | yes (#11) |
+| Python `vynkor-sdk-python` | 0.0.3 (`pyproject.toml`; install from git) | vendored proto 1.7 | from `main` after 0.0.3 (#14) | yes (#13) |
+| Android client (Rust core) | not released | vynkor-wire → 1.7 | yes | — |
+
+The three SDKs expose the same client surface (UDS and WebSocket transport,
+`device_id` registration, frame MAC, streaming actions and chunks,
+`SessionClose`, events, fragmentation, audio) and the same helpers
+(concurrent loop, confirmation gate). The C++ and Python constants
+(`vynkor::PROTOCOL_VERSION`, `vynkor.framing.PROTOCOL_VERSION`) are pinned
+by a test to the `// v X.Y` header of their vendored proto.
+
+## Protocol history
+
+From the header of `proto/vynkor_protocol.proto`; all changes since 1.5 are
+additive.
+
+| Protocol | Change | Older peer |
+|---|---|---|
+| 1.7 | E-01 per-device credentials: `DeviceState.REVOKED`, `DeviceInfo.created` / `expires` | 1.5 / 1.6 plugins accepted |
+| 1.6 | D-01 device identity: `PluginRegister` gains `device_id`, `os`, `arch`, `os_version`, `capabilities`, `protocol_version`, `user_id`; `PluginManifest` gains `platforms`, `action_specs` | 1.5 plugins accepted |
+| 1.5 | Status enums renumbered so `*_UNKNOWN = 0` (M9) | **< 1.5 rejected**: a missed status would read back as OK |
+
+## Transport notes
+
+- **UDS** (`$XDG_RUNTIME_DIR/vyn.sock` by default, or `$VYN_SOCKET_PATH`):
+  every flag in `docs/FRAMING.md` is accepted, including `FLAG_COMPRESSED`
+  and `FLAG_FRAGMENTED`.
+- **WebSocket gateway**: same parser, so `FLAG_COMPRESSED` is accepted, but
+  `FLAG_FRAGMENTED` is rejected (no reassembly layer; R5-03). The SDKs never
+  compress or fragment on WS. JWT goes in
+  `Sec-WebSocket-Protocol: vynkor, <jwt>`, and registration must arrive
+  within the D-07 deadline (`docs/FRAMING.md`).
+- **Frame MAC**: after registration, every frame carries an HMAC-SHA256 tag.
+  Its key is derived from the kernel `jwt_secret` for local plugins, or from
+  the device secret for a paired device (`device_id` set).
+
+## Updating this file
+
+- Protocol bump: add a row to *Protocol history*, update *Kernel*, and bump
+  the C++ and Python `PROTOCOL_VERSION` constants with the proto sync (their
+  tests fail until you do).
+- Kernel release: add a row to *Kernel*.
+- SDK release: update its row in *SDKs*.
