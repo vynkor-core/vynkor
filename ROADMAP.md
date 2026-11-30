@@ -97,8 +97,14 @@ registry, review abuse controls, publish pipeline. Full list:
   `ACTION_NOT_FOUND`, no wire change) and the registry warns at registration.
 - [x] **vynkor-plugins**: `stt`, `tts` and `speech` declare the same actions —
   `stt`/`tts` are `"status": "deprecated"` ("(legacy)") in `registry.json`.
-- [ ] **vynkor-plugins**: `speech` not verified under `sandbox: true`;
-  `email` runs `sandbox: false`.
+- [x] **vynkor-plugins**: `speech` verified under `sandbox: true` (real shim,
+  local piper + zipformer models: TTS and STT complete, no hang — speech
+  ROADMAP, vynkor-plugins #127). `email` stays `sandbox: false` by design: it
+  opens its own SMTP socket rather than going through `network`.
+- [x] **vynkor-plugins**: D-Bus plugins under the sandbox — hotkey, capture and
+  system could not authenticate to the bus inside the user namespace (media
+  had a private fix); shared `vynkor-dbus-connect`, plus `sys_battery`'s
+  wrong UPower path (never worked since 0.1.0) — vynkor-plugins #126.
 
 - [x] **vynkor-wire**: `ActionResponseChunk` proto comment now describes the
   real contract (OK opens, chunks, `SessionClose` ends) — vynkor-wire #28,
