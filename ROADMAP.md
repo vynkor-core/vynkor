@@ -127,6 +127,11 @@ registry, review abuse controls, publish pipeline. Full list:
 
 **Plugin developer experience**
 - [ ] `vynm new <lang>` / `cargo generate` template (plugin.json, CI, test).
+  Rust done (vynkor-manager #60): the scaffold pins the current SDK, ships
+  unit tests, a CI workflow and a `plugin.json` with actions + `files`, and
+  `vynm` now applies the kernel's plugin-id rule (≤ 32 bytes, not `kernel`)
+  in `new`/`package`/`install`; a 33+ byte id used to install and then never
+  register. Open: C++/Python templates.
 - [x] SDK ↔ kernel protocol compatibility matrix in one place:
   `docs/COMPATIBILITY.md`. Writing it showed none of the three SDKs sent
   `protocol_version`, so the CD-06 check never ran for SDK plugins; fixed
