@@ -30,14 +30,14 @@ whenever `PROTOCOL_VERSION` (vynkor-wire), `MIN_SUPPORTED_PROTOCOL_VERSION`
 | Kernel | vynkor-wire | Protocol spoken | Accepts |
 |---|---|---|---|
 | `vyn` 0.1.3 (tag `v0.1.3`) | 0.0.4 | 1.7 | 1.5 – 1.7, newer 1.x minors, empty |
-| `develop` / next release | 0.0.5 | 1.8 | 1.5 – 1.8, newer 1.x minors, empty |
+| `vyn` 0.1.4 (tag `v0.1.4`), `develop` | 0.0.5 | 1.8 | 1.5 – 1.8, newer 1.x minors, empty |
 
 vynkor-wire 0.0.5 (published 2026-12-01) carries protocol 1.8 —
 permissions 20–24 (wifi, bluetooth, input, camera, hotkey) — and moves the
 Rust API to prost 0.14; framing and encoding are unchanged. A kernel only
 accepts plugins declaring the new permissions once it is built against it,
-so `wifi`, `bluetooth`, `input` (and later webcam/hotkey) need the release
-after 0.1.3. vynkor-sdk 0.0.6 is built on wire 0.0.5.
+so `wifi`, `bluetooth`, `input` (and later webcam/hotkey) need kernel
+0.1.4 or newer. vynkor-sdk 0.0.6 is built on wire 0.0.5.
 
 ## SDKs
 
