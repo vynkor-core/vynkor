@@ -33,15 +33,25 @@ impl EventStore {
 
         let db_path = data_dir.join("events.db");
         let conn = Connection::open(&db_path)?;
+        // PERF-4: the default rollback journal with synchronous=FULL fsyncs
+        // every single-row INSERT/UPDATE (~10 ms each on ext4), and the
+        // router awaits the persist of every published event. WAL with
+        // synchronous=NORMAL survives a kernel crash; a power cut can drop
+        // the last commits, which for an event outbox means a few events
+        // not redelivered — acceptable, they were already delivered live.
         conn.execute_batch(
-            "CREATE TABLE IF NOT EXISTS events (
+            "PRAGMA journal_mode=WAL;
+             PRAGMA synchronous=NORMAL;
+             CREATE TABLE IF NOT EXISTS events (
                 event_id    TEXT PRIMARY KEY,
                 event_type  TEXT NOT NULL,
                 payload_json BLOB NOT NULL,
                 status      TEXT NOT NULL DEFAULT 'pending',
                 created_at  INTEGER NOT NULL,
                 retry_count INTEGER NOT NULL DEFAULT 0
-            );",
+            );
+             CREATE INDEX IF NOT EXISTS events_status_created
+                ON events(status, created_at);",
         )?;
         Ok(EventStore {
             conn: Mutex::new(conn),
@@ -168,5 +178,14 @@ impl EventStore {
             move || store.mark_delivered(&event_id)
         })
         .await;
+    }
+
+    /// Like [`EventStore::mark_delivered_async`] without waiting: the router
+    /// handles every EventAck inline, and the event row was persisted before
+    /// delivery, so the mark cannot overtake its insert. A mark lost to a
+    /// crash only means one redundant redelivery.
+    pub fn mark_delivered_detached(self: &Arc<Self>, event_id: String) {
+        let store = Arc::clone(self);
+        tokio::task::spawn_blocking(move || store.mark_delivered(&event_id));
     }
 }
