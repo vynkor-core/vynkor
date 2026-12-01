@@ -4,7 +4,7 @@
 
 > A tiny Rust daemon that turns a laptop into a private cloud. Plugins — AI, storage, automations — run as isolated processes and talk through Vynkor. Your phone becomes a remote device. No vendor, no cloud account.
 
-[![Kernel 0.1.3](https://img.shields.io/badge/kernel-0.1.3-blue)](https://github.com/vynkor-core/vynkor/blob/main/ROADMAP.md) [![Proto v1.7](https://img.shields.io/badge/proto-v1.7-green)](https://github.com/vynkor-core/vynkor-wire/blob/main/proto/vynkor_protocol.proto) [![License MIT/Apache](https://img.shields.io/badge/license-MIT%2FApache--2.0-orange)](https://github.com/vynkor-core/vynkor/blob/main/LICENSE-MIT) [![Rust 1.85+](https://img.shields.io/badge/rust-1.85%2B-red)](https://github.com/vynkor-core/vynkor/blob/main/Cargo.toml)
+[![Kernel 0.1.4](https://img.shields.io/badge/kernel-0.1.4-blue)](https://github.com/vynkor-core/vynkor/blob/main/ROADMAP.md) [![Proto v1.8](https://img.shields.io/badge/proto-v1.8-green)](https://github.com/vynkor-core/vynkor-wire/blob/main/proto/vynkor_protocol.proto) [![License MIT/Apache](https://img.shields.io/badge/license-MIT%2FApache--2.0-orange)](https://github.com/vynkor-core/vynkor/blob/main/LICENSE-MIT) [![Rust 1.85+](https://img.shields.io/badge/rust-1.85%2B-red)](https://github.com/vynkor-core/vynkor/blob/main/Cargo.toml)
 
 ---
 
@@ -56,9 +56,10 @@ All repos live in `vynkor-core`. The wire protocol in [`vynkor-wire`](https://gi
 
 ---
 
-## What you can do today — `0.1.3`
+## What you can do today — `0.1.4`
 
 - **Run plugins in isolation.** Supervised, auto-restart, resource limits (`512 MiB` / `1024` pids, cgroup `pids.max` + PID-namespace per plugin on Linux). One crash never takes the host down.
+- **Keep plugins in their lane.** Event subscriptions are allowlisted per plugin (plugin.json `events` + operator `allowed_events`); `sandbox_network: true` sandboxes plugins that need their own sockets instead of running them unsandboxed.
 - **Use any language.** `cargo add vynkor-sdk` / `pip install vynkor-sdk` — streaming actions (`ActionRequestChunk`/`ResponseChunk`), `publish_event`, `SessionClose` — same in Rust/Python/C++.
 - **Connect a phone in 10 seconds.** `vyn device connect --name my-phone` → QR with TLS cert pinning + encrypted `device_secret` (`AES-256-GCM`). `vyn devices`, `vyn device revoke <id>`, per-device grants (`vyn device grants`, see [docs/DEVICE_GRANTS.md](docs/DEVICE_GRANTS.md)), per-device JWT (`aud`/`jti`/`exp`).
 - **Install from a signed marketplace.** `vynm` fetches `registry.json`, verifies Ed25519 + sha256, checks kernel compat, writes `plugins.d/<slug>.yaml` drop-ins. Offline cache, no kernel marketplace code. `kill -HUP` (or an embedder's `plugins_reload` notify) starts, stops and restarts plugins whose drop-ins changed — no kernel restart.
@@ -81,7 +82,7 @@ x86_64/aarch64) from GitHub Releases, verifies them against the release's
 `SHA256SUMS`, installs into `~/.local/bin` and writes
 `~/.config/vyn/config.yaml` with a random `jwt_secret` (an existing config is
 never overwritten). No sudo; re-run it to update. `--help` lists the options
-(`--version v0.1.3`, `--no-vynm`, `--port`, `--dry-run`). Release archives also
+(`--version v0.1.4`, `--no-vynm`, `--port`, `--dry-run`). Release archives also
 carry a build-provenance attestation: `gh attestation verify <archive> -R vynkor-core/vynkor`.
 
 ### Build from source
