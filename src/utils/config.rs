@@ -26,6 +26,12 @@ pub struct PluginDef {
     /// network as usual.
     #[serde(default)]
     pub sandbox_network: bool,
+    /// Event types (patterns with `*`) this plugin may subscribe to beyond
+    /// its plugin.json `events` and the defaults (`system.*`, its own
+    /// `plugin.<id>.*`) — e.g. the triggers an `automations` setup reacts
+    /// to. Subscriptions outside the allowlist are dropped with a warning.
+    #[serde(default)]
+    pub allowed_events: Vec<String>,
     /// Seconds to wait after SIGTERM before SIGKILL on shutdown. 0 = default (5s).
     #[serde(default)]
     pub grace_seconds: u32,

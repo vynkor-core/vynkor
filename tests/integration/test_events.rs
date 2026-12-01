@@ -492,3 +492,48 @@ async fn sdk_publish_event_returns_ack_and_delivers_to_subscriber() {
 
     let _ = shutdown_tx.send(());
 }
+
+/// A pattern subscription (`plugin.x.*`) receives matching events only.
+#[tokio::test]
+async fn pattern_subscription_receives_matching_events() {
+    let (shutdown_tx, registry, event_bus) =
+        start_kernel("/tmp/vynkor_integ_events_pattern.sock", 19209).await;
+    let mut client = VynkorClient::connect("/tmp/vynkor_integ_events_pattern.sock")
+        .await
+        .unwrap();
+    client
+        .register("pattern_watcher", PluginManifest::default())
+        .await
+        .unwrap();
+    client
+        .subscribe(vec!["plugin.mqtt.*".to_string()])
+        .await
+        .unwrap();
+    tokio::time::sleep(Duration::from_millis(30)).await;
+    for (id, t) in [
+        ("p1", "plugin.mqttx.message"),
+        ("p2", "plugin.mqtt.message"),
+    ] {
+        event_bus
+            .publish(
+                Event {
+                    event_id: id.to_string(),
+                    event_type: t.to_string(),
+                    payload_json: b"{}".to_vec(),
+                    retry_count: 0,
+                },
+                &registry,
+            )
+            .await;
+    }
+    let received = timeout(Duration::from_secs(2), client.recv())
+        .await
+        .expect("recv timed out")
+        .expect("recv failed");
+    assert!(
+        matches!(received.payload, Some(envelope::Payload::Event(ref e)) if e.event_id == "p2"),
+        "got {:?}",
+        received.payload
+    );
+    let _ = shutdown_tx.send(());
+}
