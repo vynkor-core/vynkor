@@ -31,17 +31,21 @@ whenever `PROTOCOL_VERSION` (vynkor-wire), `MIN_SUPPORTED_PROTOCOL_VERSION`
 |---|---|---|---|
 | `vyn` 0.1.3 (tag `v0.1.3`) | 0.0.4 | 1.7 | 1.5 – 1.7, newer 1.x minors, empty |
 | `develop` | 0.0.4 (0.0.5 pending, vynkor #163) | 1.7 | 1.5 – 1.7, newer 1.x minors, empty |
+| next release | vynkor-wire with protocol 1.8 (not yet published) | 1.8 | 1.5 – 1.8, newer 1.x minors, empty |
 
-vynkor-wire 0.0.5 changes the Rust API (prost 0.14), not the wire: protocol
-stays 1.7.
+vynkor-wire 0.0.5 changes the Rust API (prost 0.14), not the wire. Protocol
+1.8 (vynkor-wire#30, on `develop`, unpublished) adds permissions 20–24; a
+kernel only accepts plugins declaring them once it is built against that
+crate, so the `wifi` plugin (and later `bluetooth`/`input`/webcam/hotkey)
+needs the next kernel release.
 
 ## SDKs
 
 | SDK | Released | Wire / proto | Sends `protocol_version` | Golden frames in CI |
 |---|---|---|---|---|
 | Rust `vynkor-sdk` | 0.0.5 (crates.io) | vynkor-wire 0.0.4 → 1.7 | from `main` after 0.0.5 (vynkor-sdk #22) | via vynkor-wire |
-| C++ `vynkor-sdk-cpp` | 0.0.1 (tag; build from source) | vendored proto 1.7 | from `main` after 0.0.1 (#12) | yes (#11) |
-| Python `vynkor-sdk-python` | 0.0.3 (`pyproject.toml`; install from git) | vendored proto 1.7 | from `main` after 0.0.3 (#14) | yes (#13) |
+| C++ `vynkor-sdk-cpp` | 0.0.1 (tag; build from source) | vendored proto 1.8 on `main` (#16) | from `main` after 0.0.1 (#12) | yes (#11) |
+| Python `vynkor-sdk-python` | 0.0.3 (`pyproject.toml`; install from git) | vendored proto 1.8 on `main` (#16) | from `main` after 0.0.3 (#14) | yes (#13) |
 | Android client (Rust core) | not released | vynkor-wire → 1.7 | yes | — |
 
 The three SDKs expose the same client surface (UDS and WebSocket transport,
@@ -58,6 +62,7 @@ additive.
 
 | Protocol | Change | Older peer |
 |---|---|---|
+| 1.8 | `PermissionType` gains `PERMISSION_WIFI` (20), `PERMISSION_BLUETOOTH` (21), `PERMISSION_INPUT` (22), `PERMISSION_CAMERA` (23), `PERMISSION_HOTKEY` (24) | 1.5 – 1.7 plugins accepted; a 1.7 kernel rejects plugins *declaring* the new permissions |
 | 1.7 | E-01 per-device credentials: `DeviceState.REVOKED`, `DeviceInfo.created` / `expires` | 1.5 / 1.6 plugins accepted |
 | 1.6 | D-01 device identity: `PluginRegister` gains `device_id`, `os`, `arch`, `os_version`, `capabilities`, `protocol_version`, `user_id`; `PluginManifest` gains `platforms`, `action_specs` | 1.5 plugins accepted |
 | 1.5 | Status enums renumbered so `*_UNKNOWN = 0` (M9) | **< 1.5 rejected**: a missed status would read back as OK |
