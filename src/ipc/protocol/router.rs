@@ -1323,7 +1323,7 @@ impl MessageRouter {
 
             Some(envelope::Payload::EventAck(ack)) => {
                 if let Some(store) = event_store {
-                    store.mark_delivered_async(ack.event_id).await;
+                    store.mark_delivered_detached(ack.event_id);
                 }
                 false
             }
