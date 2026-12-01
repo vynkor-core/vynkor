@@ -77,10 +77,15 @@ pub fn cgroup_container_name(pid_file: &Path) -> String {
 /// switch so the in-namespace root maps to the real uid that owns the
 /// delegated subtree.
 #[cfg(target_os = "linux")]
+/// `host_network` skips the network namespace (`sandbox_network: true`):
+/// the user namespace is still created, so the plugin keeps no privilege
+/// over the host's network stack — it can open sockets like any
+/// unprivileged process, nothing more.
 pub fn sandbox_pre_exec(
     max_procs: u64,
     max_vmem_mb: u64,
     pids_cgroup: Option<&Path>,
+    host_network: bool,
 ) -> io::Result<()> {
     use nix::sched::{unshare, CloneFlags};
     use nix::unistd::{getgid, getuid};
@@ -102,7 +107,9 @@ pub fn sandbox_pre_exec(
             .map_err(|e| io::Error::other(e.to_string()))?;
     }
 
-    unshare(CloneFlags::CLONE_NEWNET).map_err(|e| io::Error::other(e.to_string()))?;
+    if !host_network {
+        unshare(CloneFlags::CLONE_NEWNET).map_err(|e| io::Error::other(e.to_string()))?;
+    }
     apply_resource_limits(max_procs, max_vmem_mb, pids_cgroup)
 }
 

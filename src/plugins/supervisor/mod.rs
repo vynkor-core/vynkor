@@ -37,6 +37,10 @@ pub struct PluginConfig {
     /// namespace from its own spawn path — a pending `pid_for_children`
     /// namespace makes the kernel refuse thread creation (EINVAL).
     pub sandbox: bool,
+    /// With `sandbox`, stay in the host network namespace (every other
+    /// isolation still applies). The loader only sets it for plugins that
+    /// declare `PERMISSION_NETWORK`.
+    pub sandbox_network: bool,
     /// Seconds to wait after SIGTERM before SIGKILL. 0 means use default (5s).
     pub grace_seconds: u32,
     /// RLIMIT_NPROC cap. None = `runner::DEFAULT_MAX_PROCS`. Applied

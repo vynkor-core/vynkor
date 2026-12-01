@@ -17,6 +17,15 @@ pub struct PluginDef {
     pub env: Vec<String>,
     #[serde(default)]
     pub sandbox: bool,
+    /// With `sandbox: true`, keep the host network (skip the private network
+    /// namespace) while every other isolation stays: user and PID
+    /// namespaces, Landlock, rlimits, cgroup. For plugins that talk to the
+    /// LAN or the internet themselves (`network`, `mqtt`, `home`,
+    /// `presence`). Honored only when the plugin's plugin.json declares
+    /// `PERMISSION_NETWORK`; otherwise the kernel warns and isolates the
+    /// network as usual.
+    #[serde(default)]
+    pub sandbox_network: bool,
     /// Seconds to wait after SIGTERM before SIGKILL on shutdown. 0 = default (5s).
     #[serde(default)]
     pub grace_seconds: u32,

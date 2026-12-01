@@ -773,3 +773,54 @@ async fn sandboxed_plugin_runs_normally_under_seccomp() {
         "plugin worker thread must run under seccomp, logs: {logs:?}"
     );
 }
+
+/// `sandbox_network: true` keeps the host network namespace: a sandboxed
+/// plugin reaches a listener on the host's loopback. Without it the same
+/// connect fails (private, empty network namespace).
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn sandbox_network_keeps_the_host_network_only_when_asked() {
+    let Some(python) = python3_bin() else {
+        eprintln!("skipping: python3 not found");
+        return;
+    };
+    set_shim_bin();
+    let sup = Arc::new(PluginSupervisor::new("/tmp/vynkor_shim_net.sock"));
+    if !sandbox_available(&sup).await {
+        eprintln!("skipping: unprivileged user namespaces unavailable");
+        return;
+    }
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let script = format!(
+        "import socket\n\
+         try:\n    socket.create_connection(('127.0.0.1', {port}), timeout=3); print('net=connected', flush=True)\n\
+         except OSError as e:\n    print(f'net=failed {{e}}', flush=True)\n\
+         import time; time.sleep(30)"
+    );
+    for (id, host_network, want) in [
+        ("shim_net_host", true, "net=connected"),
+        ("shim_net_iso", false, "net=failed"),
+    ] {
+        let config = PluginConfig {
+            plugin_id: id.to_string(),
+            binary_path: PathBuf::from(&python),
+            args: vec!["-c".to_string(), script.clone()],
+            env: vec![],
+            restart_policy: RestartPolicy::Never,
+            max_restarts: 0,
+            sandbox: true,
+            sandbox_network: host_network,
+            grace_seconds: 1,
+            ..Default::default()
+        };
+        sup.spawn_plugin(config).await.expect("spawn");
+        let logs = wait_for_log(&sup, id, "net=").await;
+        let _ = sup.stop_plugin(id).await;
+        assert!(
+            logs.iter().any(|l| l.contains(want)),
+            "{id}: wanted {want}, logs: {logs:?}"
+        );
+    }
+    drop(listener);
+}
