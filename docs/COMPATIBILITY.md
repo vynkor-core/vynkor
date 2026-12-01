@@ -43,7 +43,7 @@ after 0.1.3. vynkor-sdk 0.0.6 is built on wire 0.0.5.
 
 | SDK | Released | Wire / proto | Sends `protocol_version` | Golden frames in CI |
 |---|---|---|---|---|
-| Rust `vynkor-sdk` | 0.0.5 (crates.io) | vynkor-wire 0.0.4 → 1.7 | from `main` after 0.0.5 (vynkor-sdk #22) | via vynkor-wire |
+| Rust `vynkor-sdk` | 0.0.6 (crates.io) | vynkor-wire 0.0.5 → 1.8 | yes (0.0.6; 0.0.5 sends it empty) | via vynkor-wire |
 | C++ `vynkor-sdk-cpp` | 0.0.1 (tag; build from source) | vendored proto 1.8 on `main` (#16) | from `main` after 0.0.1 (#12) | yes (#11) |
 | Python `vynkor-sdk-python` | 0.0.3 (`pyproject.toml`; install from git) | vendored proto 1.8 on `main` (#16) | from `main` after 0.0.3 (#14) | yes (#13) |
 | Android client (Rust core) | not released | vynkor-wire → 1.7 | yes | — |
