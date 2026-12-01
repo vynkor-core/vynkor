@@ -300,3 +300,39 @@ fn config_from_def_falls_back_to_on_failure_on_unknown_restart() {
         vynkor::plugins::supervisor::RestartPolicy::OnFailure
     ));
 }
+
+// sandbox_network is honored only with sandbox: true and a plugin.json that
+// declares PERMISSION_NETWORK; anything else keeps the network isolated
+#[test]
+fn sandbox_network_needs_sandbox_and_a_declared_network_permission() {
+    let dir = std::env::temp_dir().join(format!("vyn-sbnet-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let bin = dir.join("plug");
+    std::fs::write(&bin, b"").unwrap();
+    let def = |sandbox: bool, sandbox_network: bool| PluginDef {
+        id: "plug".to_string(),
+        binary: bin.to_string_lossy().into_owned(),
+        sandbox,
+        sandbox_network,
+        ..Default::default()
+    };
+    let manifest = |perms: &str| {
+        std::fs::write(
+            dir.join("plugin.json"),
+            format!(r#"{{"plugin_id":"plug","permissions":[{perms}]}}"#),
+        )
+        .unwrap()
+    };
+
+    manifest(r#""PERMISSION_NETWORK""#);
+    assert!(PluginLoader::config_from_def(&def(true, true)).sandbox_network);
+    assert!(!PluginLoader::config_from_def(&def(true, false)).sandbox_network);
+    assert!(!PluginLoader::config_from_def(&def(false, true)).sandbox_network);
+
+    manifest(r#""PERMISSION_FILES_READ""#);
+    assert!(!PluginLoader::config_from_def(&def(true, true)).sandbox_network);
+
+    std::fs::remove_file(dir.join("plugin.json")).unwrap();
+    assert!(!PluginLoader::config_from_def(&def(true, true)).sandbox_network);
+    std::fs::remove_dir_all(&dir).unwrap();
+}

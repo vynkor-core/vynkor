@@ -240,6 +240,7 @@ impl PluginSupervisor {
         {
             use std::os::unix::process::CommandExt;
             let sandbox = config.sandbox;
+            let host_network = config.sandbox_network;
             let cgroup_for_pre_exec = cgroup_path.clone();
             unsafe {
                 cmd.as_std_mut().pre_exec(move || {
@@ -251,6 +252,7 @@ impl PluginSupervisor {
                             max_procs,
                             max_vmem_mb,
                             cgroup_for_pre_exec.as_deref(),
+                            host_network,
                         )
                     } else {
                         crate::plugins::runner::apply_resource_limits(
