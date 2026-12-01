@@ -1,5 +1,12 @@
+use prost::Message;
 use std::io;
 use vynkor::utils::errors::VynkorError;
+
+/// A real decode error (prost 0.14 deprecates `DecodeError::new`): a
+/// truncated length-delimited field.
+fn decode_error() -> prost::DecodeError {
+    vynkor::proto::vynkor::Envelope::decode(&[0x0a, 0x05][..]).unwrap_err()
+}
 
 #[test]
 fn error_display_shows_message() {
@@ -17,7 +24,7 @@ fn from_io_error_converts() {
 
 #[test]
 fn from_prost_decode_error_converts() {
-    let decode_err = prost::DecodeError::new("bad bytes");
+    let decode_err = decode_error();
     let e: VynkorError = VynkorError::from(decode_err);
     assert!(matches!(e, VynkorError::Proto(_)));
 }
@@ -25,7 +32,7 @@ fn from_prost_decode_error_converts() {
 #[test]
 fn all_variants_constructible() {
     let _io = VynkorError::Io(io::Error::other("x"));
-    let _proto = VynkorError::Proto(prost::DecodeError::new("x"));
+    let _proto = VynkorError::Proto(decode_error());
     let _magic = VynkorError::FrameMagicMismatch;
     let _crc = VynkorError::FrameCrcMismatch;
     let _large = VynkorError::PayloadTooLarge(2_000_000);

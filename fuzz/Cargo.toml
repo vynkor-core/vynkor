@@ -9,7 +9,7 @@ cargo-fuzz = true
 
 [dependencies]
 libfuzzer-sys = "0.4"
-prost = "0.13"
+prost = "0.14"
 tokio = { version = "1", features = ["full"] }
 crc32fast = "1"
 

@@ -30,20 +30,20 @@ whenever `PROTOCOL_VERSION` (vynkor-wire), `MIN_SUPPORTED_PROTOCOL_VERSION`
 | Kernel | vynkor-wire | Protocol spoken | Accepts |
 |---|---|---|---|
 | `vyn` 0.1.3 (tag `v0.1.3`) | 0.0.4 | 1.7 | 1.5 – 1.7, newer 1.x minors, empty |
-| `develop` | 0.0.4 (0.0.5 pending, vynkor #163) | 1.7 | 1.5 – 1.7, newer 1.x minors, empty |
-| next release | vynkor-wire with protocol 1.8 (not yet published) | 1.8 | 1.5 – 1.8, newer 1.x minors, empty |
+| `develop` / next release | 0.0.5 | 1.8 | 1.5 – 1.8, newer 1.x minors, empty |
 
-vynkor-wire 0.0.5 changes the Rust API (prost 0.14), not the wire. Protocol
-1.8 (vynkor-wire#30, on `develop`, unpublished) adds permissions 20–24; a
-kernel only accepts plugins declaring them once it is built against that
-crate, so the `wifi` plugin (and later `bluetooth`/`input`/webcam/hotkey)
-needs the next kernel release.
+vynkor-wire 0.0.5 (published 2026-12-01) carries protocol 1.8 —
+permissions 20–24 (wifi, bluetooth, input, camera, hotkey) — and moves the
+Rust API to prost 0.14; framing and encoding are unchanged. A kernel only
+accepts plugins declaring the new permissions once it is built against it,
+so `wifi`, `bluetooth`, `input` (and later webcam/hotkey) need the release
+after 0.1.3. vynkor-sdk 0.0.6 is built on wire 0.0.5.
 
 ## SDKs
 
 | SDK | Released | Wire / proto | Sends `protocol_version` | Golden frames in CI |
 |---|---|---|---|---|
-| Rust `vynkor-sdk` | 0.0.5 (crates.io) | vynkor-wire 0.0.4 → 1.7 | from `main` after 0.0.5 (vynkor-sdk #22) | via vynkor-wire |
+| Rust `vynkor-sdk` | 0.0.6 (crates.io) | vynkor-wire 0.0.5 → 1.8 | yes (0.0.6; 0.0.5 sends it empty) | via vynkor-wire |
 | C++ `vynkor-sdk-cpp` | 0.0.1 (tag; build from source) | vendored proto 1.8 on `main` (#16) | from `main` after 0.0.1 (#12) | yes (#11) |
 | Python `vynkor-sdk-python` | 0.0.3 (`pyproject.toml`; install from git) | vendored proto 1.8 on `main` (#16) | from `main` after 0.0.3 (#14) | yes (#13) |
 | Android client (Rust core) | not released | vynkor-wire → 1.7 | yes | — |
