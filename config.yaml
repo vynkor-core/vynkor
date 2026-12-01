@@ -176,6 +176,7 @@ allow_no_auth: true
 #   it — VYN_DATA_DIR: a writable per-plugin dir <data_dir>/plugins/<id>
 #   for the plugin's own persistent state, e.g. a database.)
 #   sandbox: false                   # true: isolate in private user+net+PID+mount namespace (Linux) via a shim process (R9-02). Plugins run as PID 1 of their own namespace with a private /proc.
+#   sandbox_network: false           # optional — with sandbox: true, keep the host network (no private net namespace) while user/PID/mount namespaces, Landlock, seccomp and rlimits stay. For plugins that open their own sockets (network, mqtt, home, presence) and would otherwise run with sandbox: false. Honored only if plugin.json declares PERMISSION_NETWORK.
 #   lazy: false                      # optional, default false — true: start on the first call to one of its actions instead of at boot, stop after idle_stop_secs idle
 #   idle_stop_secs: 600              # optional, default lazy_idle_stop_secs — idle seconds before this lazy plugin is stopped (ignored unless lazy: true)
 #   grace_seconds: 10                # optional, default 5 — seconds to wait after SIGTERM before SIGKILL

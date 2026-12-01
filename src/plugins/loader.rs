@@ -45,6 +45,16 @@ impl PluginLoader {
             restart_policy: policy,
             max_restarts: def.max_restarts,
             sandbox: def.sandbox,
+            sandbox_network: def.sandbox && def.sandbox_network && {
+                let declared = read_raw_manifest(def).is_some_and(|m| declares_network(&m));
+                if !declared {
+                    warn!(
+                        id = %def.id,
+                        "sandbox_network ignored: plugin.json does not declare PERMISSION_NETWORK — network stays isolated"
+                    );
+                }
+                declared
+            },
             grace_seconds: def.grace_seconds,
             max_procs: def.max_procs,
             max_vmem_mb: def.max_vmem_mb,
@@ -288,6 +298,13 @@ fn action_collisions(
     }
     out.sort();
     out
+}
+
+/// plugin.json lists `PERMISSION_NETWORK` among its permissions.
+fn declares_network(manifest: &serde_json::Value) -> bool {
+    manifest["permissions"]
+        .as_array()
+        .is_some_and(|p| p.iter().any(|v| v == "PERMISSION_NETWORK"))
 }
 
 fn read_raw_manifest(def: &PluginDef) -> Option<serde_json::Value> {

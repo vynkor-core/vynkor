@@ -82,6 +82,10 @@ Denied by:
   seccomp denylist (ptrace, bpf, keyrings, module loading, mount-escape,
   `open_by_handle_at`, ...). A violation kills the plugin (`SIGSYS`); a plugin
   that cannot be restricted is killed, never run unrestricted.
+  `sandbox_network: true` drops only the network namespace, for plugins
+  declaring `PERMISSION_NETWORK` that must open their own sockets; it is the
+  alternative to running them with `sandbox: false`, which drops everything
+  above.
 - Permissions default-deny + `ipc_targets` allowlist: it reaches only
   explicitly named targets.
 - Same-user IPC (D-03): cross-user sends denied.
