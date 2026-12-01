@@ -88,6 +88,10 @@ Denied by:
   above.
 - Permissions default-deny + `ipc_targets` allowlist: it reaches only
   explicitly named targets.
+- Event subscriptions are allowlisted for config-declared plugins: plugin.json
+  `events`, the operator's `allowed_events`, plus `system.*` and the plugin's
+  own `plugin.<id>.*`. A plugin cannot subscribe to `*` (or another plugin's
+  events, e.g. incoming chat messages) unless the operator granted it.
 - Same-user IPC (D-03): cross-user sends denied.
 - Frame MAC: it cannot forge frames under another plugin's identity.
 - Zero-parse routing: the kernel never deserializes payloads to route, and no
