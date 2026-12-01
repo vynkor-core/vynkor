@@ -11,7 +11,7 @@ use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
-use tracing::{info, warn};
+use tracing::{debug, info, warn};
 // manifest types come from vynkor-wire — the single implementation shared
 // with vynm since V-01/V-02.
 use vynkor_wire::manifest::{validate_manifest, InstallManifest};
@@ -243,7 +243,11 @@ impl PluginLoader {
                     if let Some(Some(manifest)) = manifests.get(def.id.as_str()) {
                         if let Some(actions) = &manifest.actions {
                             if !actions.is_empty() {
-                                info!(id = %def.id, ?actions, "plugin declares handled actions");
+                                // names only at info: the full specs (input/output
+                                // schemas) made one log line tens of KB per plugin
+                                let names: Vec<&str> = actions.iter().map(|a| a.name()).collect();
+                                info!(id = %def.id, ?names, "plugin declares handled actions");
+                                debug!(id = %def.id, ?actions, "plugin action specs");
                             }
                         }
                         if let Some(bus) = event_bus {
