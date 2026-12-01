@@ -753,7 +753,14 @@ impl MessageRouter {
 
             Some(envelope::Payload::Subscribe(sub)) => {
                 if let Some(entry) = registry.get_by_conn_id(msg.conn_id) {
-                    event_bus.subscribe(&entry.plugin_id, sub.event_types);
+                    let types = allowed_subscriptions(
+                        &entry.plugin_id,
+                        sub.event_types,
+                        config_permissions,
+                    );
+                    if !types.is_empty() {
+                        event_bus.subscribe(&entry.plugin_id, types);
+                    }
                 }
                 false
             }
@@ -1642,4 +1649,32 @@ impl MessageRouter {
         }
         false
     }
+}
+
+/// Keep the requested subscriptions a config-declared plugin is allowed
+/// (see `PluginLoader::subscribable_events`); drop the rest with a warning.
+/// A plugin config.yaml does not declare is left unrestricted, the same
+/// convention as the permission clamp (T-04): on a secured kernel it needs
+/// an operator-minted token to register at all.
+fn allowed_subscriptions(
+    plugin_id: &str,
+    requested: Vec<String>,
+    defs: Option<&crate::plugins::reload::SharedDefs>,
+) -> Vec<String> {
+    let Some(def) = defs.and_then(|d| d.get(plugin_id)) else {
+        return requested;
+    };
+    let allowed = crate::plugins::loader::subscribable_events(&def);
+    let (ok, denied): (Vec<String>, Vec<String>) = requested
+        .into_iter()
+        .partition(|t| allowed.iter().any(|a| crate::events::pattern::covers(a, t)));
+    if !denied.is_empty() {
+        warn!(
+            plugin_id,
+            ?denied,
+            "subscription refused: not in plugin.json events or allowed_events"
+        );
+        counter!("event_subscriptions_denied_total").increment(denied.len() as u64);
+    }
+    ok
 }

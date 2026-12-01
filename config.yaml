@@ -177,6 +177,8 @@ allow_no_auth: true
 #   for the plugin's own persistent state, e.g. a database.)
 #   sandbox: false                   # true: isolate in private user+net+PID+mount namespace (Linux) via a shim process (R9-02). Plugins run as PID 1 of their own namespace with a private /proc.
 #   sandbox_network: false           # optional — with sandbox: true, keep the host network (no private net namespace) while user/PID/mount namespaces, Landlock, seccomp and rlimits stay. For plugins that open their own sockets (network, mqtt, home, presence) and would otherwise run with sandbox: false. Honored only if plugin.json declares PERMISSION_NETWORK.
+#   allowed_events:                  # optional — event types (`*` = any run of characters) this plugin may subscribe to, on top of its plugin.json `events` and the defaults system.* and its own plugin.<id>.*. Anything else it asks for is dropped with a warning. Needed for plugins whose subscriptions come from their own config, e.g. automations' AUTOMATIONS_PLUGIN_EVENT_TYPES.
+#     - plugin.presence.*
 #   lazy: false                      # optional, default false — true: start on the first call to one of its actions instead of at boot, stop after idle_stop_secs idle
 #   idle_stop_secs: 600              # optional, default lazy_idle_stop_secs — idle seconds before this lazy plugin is stopped (ignored unless lazy: true)
 #   grace_seconds: 10                # optional, default 5 — seconds to wait after SIGTERM before SIGKILL

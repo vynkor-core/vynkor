@@ -2900,3 +2900,140 @@ async fn host_device_callers_denies_unlisted_plugins() {
         "denied call must not reach the provider"
     );
 }
+
+// ── subscribe allowlist: a config-declared plugin only gets the events its
+// plugin.json `events`, the operator's `allowed_events` or the defaults
+// (system.*, its own plugin.<id>.*) allow ─────────────────────────────────
+
+fn spawn_router_with_defs(
+    registry: Arc<PluginRegistry>,
+    event_bus: Arc<EventBus>,
+    defs: Vec<vynkor::utils::config::PluginDef>,
+) -> mpsc::Sender<IncomingMessage> {
+    let (tx, rx) = mpsc::channel::<IncomingMessage>(64);
+    tokio::spawn(MessageRouter::run_with_context(
+        rx,
+        registry,
+        event_bus,
+        None,
+        std::time::Instant::now(),
+        None,
+        None,
+        None,
+        false,
+        Some(defs.into()),
+        None,
+        None,
+        None,
+        30_000,
+        16,
+        8192,
+        None,
+        60,
+        None,
+        None,
+        None,
+        None,
+    ));
+    tx
+}
+
+async fn register_and_subscribe(
+    router_tx: &mpsc::Sender<IncomingMessage>,
+    conn_id: u64,
+    plugin_id: &str,
+    types: &[&str],
+) {
+    let (write_tx, mut write_rx) = make_write_pair();
+    let reg = Envelope {
+        payload: Some(envelope::Payload::PluginRegister(PluginRegister {
+            plugin_id: plugin_id.to_string(),
+            version: "1.0.0".to_string(),
+            manifest: Some(dummy_manifest()),
+            ..Default::default()
+        })),
+        ..Default::default()
+    };
+    router_tx
+        .send(incoming(conn_id, kernel_frame(reg), write_tx.clone()))
+        .await
+        .unwrap();
+    let _ack = recv_frame(&mut write_rx).await;
+    let sub = Envelope {
+        payload: Some(envelope::Payload::Subscribe(
+            vynkor::proto::vynkor::Subscribe {
+                event_types: types.iter().map(|t| t.to_string()).collect(),
+            },
+        )),
+        ..Default::default()
+    };
+    router_tx
+        .send(incoming(conn_id, kernel_frame(sub), write_tx))
+        .await
+        .unwrap();
+    tokio::time::sleep(Duration::from_millis(50)).await;
+}
+
+#[tokio::test]
+async fn subscribe_is_limited_to_the_allowlist_for_config_declared_plugins() {
+    let dir = std::env::temp_dir().join(format!("vyn-subs-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(
+        dir.join("plugin.json"),
+        r#"{"plugin_id":"home","events":["plugin.mqtt.message"]}"#,
+    )
+    .unwrap();
+    let defs = vec![
+        vynkor::utils::config::PluginDef {
+            id: "home".to_string(),
+            binary: dir.join("home").to_string_lossy().into_owned(),
+            ..Default::default()
+        },
+        vynkor::utils::config::PluginDef {
+            id: "automations".to_string(),
+            binary: "/nonexistent/automations".to_string(),
+            allowed_events: vec!["plugin.presence.*".to_string()],
+            ..Default::default()
+        },
+    ];
+    let reg = Arc::new(PluginRegistry::new());
+    let bus = Arc::new(EventBus::new());
+    let router_tx = spawn_router_with_defs(Arc::clone(&reg), Arc::clone(&bus), defs);
+
+    register_and_subscribe(
+        &router_tx,
+        1,
+        "home",
+        &[
+            "*",
+            "plugin.telegram.new_message",
+            "plugin.mqtt.message",
+            "plugin.home.x",
+            "system.plugin_joined",
+        ],
+    )
+    .await;
+    register_and_subscribe(
+        &router_tx,
+        2,
+        "automations",
+        &["plugin.presence.*", "plugin.mqtt.*"],
+    )
+    .await;
+    // not in config.yaml: unrestricted, as for permissions (T-04)
+    register_and_subscribe(&router_tx, 3, "external", &["*"]).await;
+
+    let subs = |t: &str| {
+        let mut v = bus.subscribers(t);
+        v.sort();
+        v
+    };
+    assert_eq!(subs("*"), vec!["external".to_string()]);
+    assert!(subs("plugin.telegram.new_message").is_empty());
+    assert_eq!(subs("plugin.mqtt.message"), vec!["home".to_string()]);
+    assert_eq!(subs("plugin.home.x"), vec!["home".to_string()]);
+    assert_eq!(subs("system.plugin_joined"), vec!["home".to_string()]);
+    assert_eq!(subs("plugin.presence.*"), vec!["automations".to_string()]);
+    assert!(subs("plugin.mqtt.*").is_empty());
+    std::fs::remove_dir_all(&dir).unwrap();
+}

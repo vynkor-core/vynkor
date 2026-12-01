@@ -111,8 +111,13 @@ impl EventBus {
         if let Some(subs) = self.subscriptions.get(&event.event_type) {
             targets.extend(subs.iter().cloned());
         }
-        if let Some(wildcards) = self.subscriptions.get("*") {
-            targets.extend(wildcards.iter().cloned());
+        // "*" and narrower patterns (`plugin.mqtt.*`, `plugin.*.x`)
+        for entry in self.subscriptions.iter() {
+            let pattern = entry.key();
+            if pattern.contains('*') && crate::events::pattern::matches(pattern, &event.event_type)
+            {
+                targets.extend(entry.value().iter().cloned());
+            }
         }
 
         if targets.is_empty() {

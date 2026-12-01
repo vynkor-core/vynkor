@@ -300,6 +300,21 @@ fn action_collisions(
     out
 }
 
+/// Event patterns `def`'s plugin may subscribe to: the kernel defaults
+/// (`system.*`, its own `plugin.<id>.*`), plugin.json `events`, and the
+/// operator's `allowed_events`. Only these operator-controlled sources
+/// count — the manifest a plugin sends at registration is its own claim.
+pub fn subscribable_events(def: &PluginDef) -> Vec<String> {
+    let mut out: Vec<String> = crate::events::pattern::default_allowed(&def.id).into();
+    if let Some(m) = read_raw_manifest(def) {
+        if let Some(events) = m["events"].as_array() {
+            out.extend(events.iter().filter_map(|e| e.as_str().map(str::to_string)));
+        }
+    }
+    out.extend(def.allowed_events.iter().cloned());
+    out
+}
+
 /// plugin.json lists `PERMISSION_NETWORK` among its permissions.
 fn declares_network(manifest: &serde_json::Value) -> bool {
     manifest["permissions"]
