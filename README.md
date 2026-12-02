@@ -71,8 +71,9 @@ All repos live in `vynkor-core`. The wire protocol in [`vynkor-wire`](https://gi
 
 ```bash
 curl -fsSL https://github.com/vynkor-core/vynkor/releases/latest/download/install.sh | bash
+vyn doctor                                     # preflight: config, plugins, collisions, sandbox
 vyn start --config ~/.config/vyn/config.yaml
-vyn status
+vyn status                                     # pid + every plugin's state
 vynm install ai network database               # signed plugins from the registry
 vyn device connect --name my-phone             # → QR, scan with the Android app
 ```

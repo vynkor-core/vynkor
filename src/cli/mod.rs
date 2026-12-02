@@ -1,6 +1,7 @@
 pub mod complete;
 pub mod device;
 pub mod devices;
+pub mod doctor;
 pub mod plugin;
 pub mod tls;
 pub mod token;
@@ -180,8 +181,19 @@ pub enum Commands {
         #[arg(short, long)]
         debug: bool,
     },
-    /// Show kernel status — pid, uptime, supervised plugin count.
+    /// Show kernel status — pid, and when running every plugin's state.
     Status {
+        #[arg(short, long, default_value_t = default_config_path())]
+        config: String,
+
+        /// JWT bearer token for a secured kernel. Falls back to VYN_JWT_TOKEN.
+        #[arg(long)]
+        token: Option<String>,
+    },
+    /// Preflight check: config, plugin binaries and manifests, colliding
+    /// actions, sandbox support. Works with the kernel stopped; exits 1 on
+    /// any problem.
+    Doctor {
         #[arg(short, long, default_value_t = default_config_path())]
         config: String,
     },
