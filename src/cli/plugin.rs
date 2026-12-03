@@ -125,6 +125,75 @@ pub async fn handle(
     Ok(())
 }
 
+/// `vyn status` plugin table from the kernel's `GET /plugins`.
+pub async fn status_table(
+    port: u16,
+    tls: bool,
+    cert_path: Option<&std::path::Path>,
+    token: Option<&str>,
+) -> anyhow::Result<String> {
+    let client = build_client(tls, cert_path)?;
+    let body = api_get(&client, &base_url(port, tls), "/plugins", token).await?;
+    let plugins: Vec<serde_json::Value> = serde_json::from_str(&body)?;
+    Ok(render_status_table(&plugins, now_secs()))
+}
+
+fn now_secs() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0)
+}
+
+fn human_age(s: u64) -> String {
+    match s {
+        0..=59 => format!("{s}s"),
+        60..=3599 => format!("{}m", s / 60),
+        3600..=86_399 => format!("{}h{}m", s / 3600, s % 3600 / 60),
+        _ => format!("{}d{}h", s / 86_400, s % 86_400 / 3600),
+    }
+}
+
+/// One row per plugin, problems first (declared but not connected, except
+/// lazy ones), then by id; a summary line at the end. `registered_at` and
+/// `now` are unix seconds.
+pub fn render_status_table(plugins: &[serde_json::Value], now: u64) -> String {
+    let mut rows: Vec<(bool, String, String, String, String)> = plugins
+        .iter()
+        .map(|p| {
+            let id = p["plugin_id"].as_str().unwrap_or("?").to_string();
+            let state = p["state"].as_str().unwrap_or("?").to_string();
+            let device = p["device_id"].as_str().unwrap_or("local").to_string();
+            let since = match p["registered_at"].as_u64() {
+                Some(t) if t > 0 && t <= now => human_age(now - t),
+                _ => "-".to_string(),
+            };
+            // "registered" = connected; "stopped" / "lazy" = declared only.
+            let ok = matches!(state.as_str(), "registered" | "lazy");
+            (ok, id, state, device, since)
+        })
+        .collect();
+    rows.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
+    let w = rows.iter().map(|r| r.1.len()).max().unwrap_or(6).max(6);
+    let mut out = format!(
+        "{:<w$}  {:<10} {:<10} {}\n",
+        "PLUGIN", "STATE", "DEVICE", "UP"
+    );
+    for (ok, id, state, device, since) in &rows {
+        let mark = if *ok { "" } else { " !" };
+        out.push_str(&format!(
+            "{id:<w$}  {state:<10} {device:<10} {since}{mark}\n"
+        ));
+    }
+    out.push_str(&format!(
+        "{} plugin(s), {} running, {} not running\n",
+        rows.len(),
+        rows.iter().filter(|r| r.2 == "registered").count(),
+        rows.iter().filter(|r| !r.0).count()
+    ));
+    out
+}
+
 /// The logs endpoint returns a JSON array of strings; print one per line.
 /// Unparsable bodies print verbatim — never swallowed as empty output.
 fn print_log_lines(body: &str) {
@@ -358,5 +427,35 @@ mod tests {
     #[test]
     fn build_client_tls_requires_a_cert_path() {
         assert!(build_client(true, None).is_err());
+    }
+
+    #[test]
+    fn status_table_puts_problems_first() {
+        let plugins = serde_json::json!([
+            {"plugin_id": "notes", "state": "registered", "registered_at": 1_000, "device_id": "local"},
+            {"plugin_id": "agent", "state": "stopped", "registered_at": 0, "device_id": "local"},
+            {"plugin_id": "ai", "state": "registered", "registered_at": 1_000 + 3_600 - 61, "device_id": "local"},
+            {"plugin_id": "stt", "state": "lazy", "registered_at": 0, "device_id": "local"}
+        ]);
+        let t = render_status_table(plugins.as_array().unwrap(), 1_000 + 3_600);
+        let lines: Vec<&str> = t.lines().collect();
+        assert!(lines[0].starts_with("PLUGIN"));
+        assert!(
+            lines[1].starts_with("agent") && lines[1].ends_with("- !"),
+            "{t}"
+        );
+        assert!(
+            lines[2].starts_with("ai") && lines[2].ends_with("1m"),
+            "{t}"
+        );
+        assert!(
+            lines[3].starts_with("notes") && lines[3].ends_with("1h0m"),
+            "{t}"
+        );
+        assert!(
+            lines[4].starts_with("stt") && lines[4].contains("lazy"),
+            "{t}"
+        );
+        assert_eq!(lines[5], "4 plugin(s), 2 running, 1 not running");
     }
 }
