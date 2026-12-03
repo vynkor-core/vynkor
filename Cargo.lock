@@ -3666,7 +3666,7 @@ checksum = "0b928f33d975fc6ad9f86c8f283853ad26bdd5b10b7f1542aa2fa15e2289105a"
 
 [[package]]
 name = "vynkor"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "aes-gcm",
  "anyhow",
@@ -3722,9 +3722,9 @@ dependencies = [
 
 [[package]]
 name = "vynkor-sdk"
-version = "0.0.6"
+version = "0.0.7"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e8a108122f67190fec3b6a6521ff78224036f676b4472dc79e907bd138d2264a"
+checksum = "c1baf0e93412a1133b9dbfc23ec5eb80d27da80ea5aa457f7dfb8088947168eb"
 dependencies = [
  "crc32fast",
  "futures-util",
