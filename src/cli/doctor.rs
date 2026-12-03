@@ -1,0 +1,356 @@
+//! `vyn doctor` — preflight check of a kernel config and its plugins
+//! (PLANS INF-08). Reads only local files; the kernel need not be running.
+//!
+//! Each check yields [`Finding`]s; any `Fail` makes the command exit 1.
+//! What is checked:
+//! - the config parses (with `plugins.d` merged) and the pid file is not stale;
+//! - the socket directory exists and is writable;
+//! - per plugin: the binary exists and is executable; its `plugin.json`
+//!   passes the same validation the loader runs before spawning (kernel
+//!   compatibility, permissions); `config_schema.required` env keys are set;
+//! - action names declared by more than one plugin (the router refuses to
+//!   route those, so every call fails with ACTION_NOT_FOUND);
+//! - sandboxed plugins: user namespaces are available.
+
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+
+use serde_json::Value;
+
+use crate::utils::config::{Config, PluginDef};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Level {
+    Ok,
+    Warn,
+    Fail,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Finding {
+    pub level: Level,
+    /// `config`, `kernel`, `sandbox` or a plugin id.
+    pub subject: String,
+    pub message: String,
+}
+
+fn f(level: Level, subject: &str, message: impl Into<String>) -> Finding {
+    Finding {
+        level,
+        subject: subject.to_string(),
+        message: message.into(),
+    }
+}
+
+/// The plugin's `plugin.json`, next to its binary.
+fn manifest_of(def: &PluginDef) -> Option<(PathBuf, Value)> {
+    let path = Path::new(&def.binary).parent()?.join("plugin.json");
+    let raw = std::fs::read_to_string(&path).ok()?;
+    serde_json::from_str(&raw).ok().map(|v| (path, v))
+}
+
+/// `KEY` of every `KEY=VALUE` entry in a plugin's `env:` list.
+fn env_keys(def: &PluginDef) -> Vec<&str> {
+    def.env
+        .iter()
+        .filter_map(|e| e.split_once('=').map(|(k, _)| k.trim()))
+        .collect()
+}
+
+pub fn check_plugin(def: &PluginDef) -> Vec<Finding> {
+    let id = def.id.as_str();
+    let mut out = Vec::new();
+    let bin = Path::new(&def.binary);
+    match std::fs::metadata(bin) {
+        Err(e) => out.push(f(Level::Fail, id, format!("binary {}: {e}", def.binary))),
+        Ok(m) => {
+            use std::os::unix::fs::PermissionsExt;
+            if !m.is_file() || m.permissions().mode() & 0o111 == 0 {
+                out.push(f(
+                    Level::Fail,
+                    id,
+                    format!("binary {} is not an executable file", def.binary),
+                ));
+            }
+        }
+    }
+    match crate::plugins::loader::validate_plugin_def(def) {
+        Err(e) => out.push(f(Level::Fail, id, format!("plugin.json rejected: {e}"))),
+        Ok(None) => out.push(f(
+            Level::Warn,
+            id,
+            "no plugin.json next to the binary: no action docs, no compatibility check",
+        )),
+        Ok(Some(_)) => {}
+    }
+    if let Some((_, m)) = manifest_of(def) {
+        let have = env_keys(def);
+        let missing: Vec<&str> = m["config_schema"]["required"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+            .filter(|k| !have.contains(k) && std::env::var_os(k).is_none())
+            .collect();
+        if !missing.is_empty() {
+            out.push(f(
+                Level::Warn,
+                id,
+                format!(
+                    "required setting(s) not in env: {} (fine if the plugin reads them from the vault)",
+                    missing.join(", ")
+                ),
+            ));
+        }
+    }
+    if out.is_empty() {
+        out.push(f(Level::Ok, id, "binary and plugin.json ok"));
+    }
+    out
+}
+
+/// Actions declared by more than one plugin: `action → [plugin ids]`.
+pub fn action_collisions(manifests: &[(String, Value)]) -> BTreeMap<String, Vec<String>> {
+    let mut by_action: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    for (id, m) in manifests {
+        for a in m["actions"].as_array().into_iter().flatten() {
+            let name = a.as_str().or_else(|| a["name"].as_str());
+            if let Some(name) = name {
+                by_action
+                    .entry(name.to_string())
+                    .or_default()
+                    .push(id.clone());
+            }
+        }
+    }
+    by_action.retain(|_, ids| ids.len() > 1);
+    by_action
+}
+
+/// Can this host create user namespaces (needed by `sandbox: true`)?
+/// `None` when it can't be told from /proc.
+pub fn userns_available(root: &Path) -> Option<bool> {
+    let read = |p: &str| {
+        std::fs::read_to_string(root.join(p))
+            .ok()
+            .and_then(|s| s.trim().parse::<i64>().ok())
+    };
+    let max = read("proc/sys/user/max_user_namespaces");
+    let clone = read("proc/sys/kernel/unprivileged_userns_clone");
+    match (max, clone) {
+        (None, None) => None,
+        (max, clone) => Some(max.unwrap_or(1) > 0 && clone.unwrap_or(1) == 1),
+    }
+}
+
+pub fn check_config(cfg: &Config) -> Vec<Finding> {
+    let mut out = vec![f(
+        Level::Ok,
+        "config",
+        format!("{} plugin(s) defined", cfg.plugins.len()),
+    )];
+    if let Some(dir) = Path::new(&cfg.socket_path).parent() {
+        match std::fs::metadata(dir) {
+            Ok(m) if m.is_dir() && !m.permissions().readonly() => {}
+            Ok(_) => out.push(f(
+                Level::Fail,
+                "kernel",
+                format!("socket dir {} is not writable", dir.display()),
+            )),
+            Err(e) => out.push(f(
+                Level::Fail,
+                "kernel",
+                format!("socket dir {}: {e}", dir.display()),
+            )),
+        }
+    }
+    if let Ok(pid) = std::fs::read_to_string(&cfg.pid_file) {
+        if let Ok(pid) = pid.trim().parse::<u32>() {
+            if !Path::new(&format!("/proc/{pid}")).exists() {
+                out.push(f(
+                    Level::Warn,
+                    "kernel",
+                    format!(
+                        "stale pid file {} (PID {pid} is gone)",
+                        cfg.pid_file.display()
+                    ),
+                ));
+            }
+        }
+    }
+    let mut manifests = Vec::new();
+    for def in &cfg.plugins {
+        out.extend(check_plugin(def));
+        if let Some((_, m)) = manifest_of(def) {
+            manifests.push((def.id.clone(), m));
+        }
+    }
+    for (action, ids) in action_collisions(&manifests) {
+        out.push(f(
+            Level::Fail,
+            "config",
+            format!(
+                "action {action} is declared by {}: the kernel routes it to nobody (run only one of them)",
+                ids.join(" and ")
+            ),
+        ));
+    }
+    if cfg.plugins.iter().any(|p| p.sandbox) && userns_available(Path::new("/")) == Some(false) {
+        out.push(f(
+            Level::Fail,
+            "sandbox",
+            "a plugin has sandbox: true but this host does not allow unprivileged user namespaces",
+        ));
+    }
+    out
+}
+
+fn render(findings: &[Finding]) -> String {
+    let width = findings.iter().map(|f| f.subject.len()).max().unwrap_or(0);
+    findings
+        .iter()
+        .map(|x| {
+            let tag = match x.level {
+                Level::Ok => " ok ",
+                Level::Warn => "warn",
+                Level::Fail => "FAIL",
+            };
+            format!("[{tag}] {:<width$}  {}\n", x.subject, x.message)
+        })
+        .collect()
+}
+
+pub fn handle(config_path: &str) -> anyhow::Result<()> {
+    let cfg = match crate::utils::config::load_config(config_path) {
+        Ok(c) => c,
+        Err(e) => {
+            print!(
+                "{}",
+                render(&[f(Level::Fail, "config", format!("{config_path}: {e}"))])
+            );
+            std::process::exit(1);
+        }
+    };
+    let findings = check_config(&cfg);
+    print!("{}", render(&findings));
+    let fails = findings.iter().filter(|x| x.level == Level::Fail).count();
+    let warns = findings.iter().filter(|x| x.level == Level::Warn).count();
+    println!("{fails} problem(s), {warns} warning(s)");
+    if fails > 0 {
+        std::process::exit(1);
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn def(id: &str, binary: &str) -> PluginDef {
+        serde_yaml::from_str(&format!("id: {id}\nbinary: {binary}\n")).unwrap()
+    }
+
+    #[test]
+    fn collisions_list_every_declarer() {
+        let ms = vec![
+            (
+                "stt".to_string(),
+                json!({"actions": [{"name": "stt_transcribe"}, {"name": "stt_models"}]}),
+            ),
+            (
+                "speech".to_string(),
+                json!({"actions": [{"name": "stt_transcribe"}, {"name": "tts_speak"}]}),
+            ),
+            ("old".to_string(), json!({"actions": ["stt_transcribe"]})),
+        ];
+        let c = action_collisions(&ms);
+        assert_eq!(c.len(), 1);
+        assert_eq!(c["stt_transcribe"], ["stt", "speech", "old"]);
+    }
+
+    #[test]
+    fn missing_binary_fails_and_required_env_warns() {
+        let dir = tempfile::tempdir().unwrap();
+        let out = check_plugin(&def("ghost", dir.path().join("nope").to_str().unwrap()));
+        assert!(out
+            .iter()
+            .any(|x| x.level == Level::Fail && x.message.contains("binary")));
+
+        let bin = dir.path().join("p");
+        std::fs::write(&bin, "#!/bin/sh\n").unwrap();
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+        std::fs::write(
+            dir.path().join("plugin.json"),
+            json!({
+                "plugin_id": "p", "version": "0.1.0", "binary": "p", "permissions": [],
+                "kernel_compatibility_range": {"min": "0.0.1", "max": "*"},
+                "actions": [],
+                "config_schema": {"required": ["P_PLUGIN_TOKEN_X", "P_PLUGIN_SET"]}
+            })
+            .to_string(),
+        )
+        .unwrap();
+        let mut d = def("p", bin.to_str().unwrap());
+        d.env = vec!["P_PLUGIN_SET=1".into()];
+        let out = check_plugin(&d);
+        let warn = out
+            .iter()
+            .find(|x| x.level == Level::Warn)
+            .expect("warning");
+        assert!(
+            warn.message.contains("P_PLUGIN_TOKEN_X") && !warn.message.contains("P_PLUGIN_SET"),
+            "{out:?}"
+        );
+        assert!(!out.iter().any(|x| x.level == Level::Fail), "{out:?}");
+
+        std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o644)).unwrap();
+        assert!(check_plugin(&d)
+            .iter()
+            .any(|x| x.level == Level::Fail && x.message.contains("executable")));
+    }
+
+    #[test]
+    fn incompatible_manifest_fails() {
+        let dir = tempfile::tempdir().unwrap();
+        let bin = dir.path().join("p");
+        std::fs::write(&bin, "").unwrap();
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+        std::fs::write(
+            dir.path().join("plugin.json"),
+            json!({"plugin_id": "p", "version": "0.1.0", "binary": "p", "permissions": [],
+                   "kernel_compatibility_range": {"min": "99.0.0", "max": "*"}, "actions": []})
+            .to_string(),
+        )
+        .unwrap();
+        let out = check_plugin(&def("p", bin.to_str().unwrap()));
+        assert!(
+            out.iter()
+                .any(|x| x.level == Level::Fail && x.message.contains("plugin.json")),
+            "{out:?}"
+        );
+    }
+
+    #[test]
+    fn userns_probe_reads_proc() {
+        let root = tempfile::tempdir().unwrap();
+        assert_eq!(userns_available(root.path()), None);
+        std::fs::create_dir_all(root.path().join("proc/sys/user")).unwrap();
+        std::fs::create_dir_all(root.path().join("proc/sys/kernel")).unwrap();
+        std::fs::write(
+            root.path().join("proc/sys/user/max_user_namespaces"),
+            "1000\n",
+        )
+        .unwrap();
+        assert_eq!(userns_available(root.path()), Some(true));
+        std::fs::write(
+            root.path()
+                .join("proc/sys/kernel/unprivileged_userns_clone"),
+            "0\n",
+        )
+        .unwrap();
+        assert_eq!(userns_available(root.path()), Some(false));
+    }
+}
