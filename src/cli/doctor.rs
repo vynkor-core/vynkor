@@ -205,22 +205,46 @@ pub fn provider_findings(
 /// Declared dependencies that are not configured. `requires` (hard): the
 /// loader refuses the dependent plugin, so that is a failure. `uses`
 /// (optional): the plugin runs with a feature off, so that is a warning.
+/// A `uses` entry may name an interface (`tts@1`): any configured plugin
+/// whose manifest `implements` it satisfies it (`tts` or `speech`).
 pub fn dependency_findings(manifests: &[(String, Value)]) -> Vec<Finding> {
+    use vynkor_wire::interfaces::lookup;
     let configured: std::collections::BTreeSet<&str> =
         manifests.iter().map(|(id, _)| id.as_str()).collect();
+    let strs = |m: &Value, key: &str| -> Vec<String> {
+        m[key]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+            .map(str::to_string)
+            .collect()
+    };
+    let implemented = |iface: &str, by_other_than: &str| {
+        let want = lookup(iface);
+        manifests.iter().any(|(id, m)| {
+            id != by_other_than
+                && want.is_some()
+                && strs(m, "implements").iter().any(|r| lookup(r) == want)
+        })
+    };
     let mut out = Vec::new();
     for (id, m) in manifests {
-        let missing = |key: &str| -> Vec<String> {
-            m[key]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .filter_map(Value::as_str)
-                .filter(|d| !configured.contains(d))
-                .map(str::to_string)
-                .collect()
-        };
-        let hard = missing("requires");
+        let (iface_reqs, hard): (Vec<String>, Vec<String>) = strs(m, "requires")
+            .into_iter()
+            .filter(|d| !configured.contains(d.as_str()))
+            .partition(|d| d.contains('@'));
+        if !iface_reqs.is_empty() {
+            out.push(f(
+                Level::Fail,
+                id,
+                format!(
+                    "requires {}: requires names plugins only (the kernel starts them first); \
+                     put interfaces in uses",
+                    iface_reqs.join(", ")
+                ),
+            ));
+        }
         if !hard.is_empty() {
             out.push(f(
                 Level::Fail,
@@ -231,7 +255,22 @@ pub fn dependency_findings(manifests: &[(String, Value)]) -> Vec<Finding> {
                 ),
             ));
         }
-        let soft = missing("uses");
+        let mut soft = Vec::new();
+        for dep in strs(m, "uses") {
+            if !dep.contains('@') {
+                if !configured.contains(dep.as_str()) {
+                    soft.push(dep);
+                }
+            } else if lookup(&dep).is_none() {
+                out.push(f(
+                    Level::Warn,
+                    id,
+                    format!("uses unknown interface {dep} (newer plugin than this kernel?)"),
+                ));
+            } else if !implemented(&dep, id) {
+                soft.push(format!("{dep} (no configured plugin implements it)"));
+            }
+        }
         if !soft.is_empty() {
             out.push(f(
                 Level::Warn,
@@ -507,6 +546,34 @@ mod tests {
             && x.subject == "rss"
             && x.message.contains("network")
             && !x.message.contains("database")));
+    }
+    #[test]
+    fn uses_interface_is_satisfied_by_any_implementation() {
+        let ms = vec![
+            (
+                "daemon".to_string(),
+                json!({"uses": ["stt@1", "tts@1"], "actions": []}),
+            ),
+            (
+                "speech".to_string(),
+                json!({"implements": ["stt@1"], "actions": []}),
+            ),
+            (
+                "bad".to_string(),
+                json!({"requires": ["tts@1"], "uses": ["nope@9"], "actions": []}),
+            ),
+        ];
+        let out = dependency_findings(&ms);
+        let daemon: Vec<_> = out.iter().filter(|x| x.subject == "daemon").collect();
+        assert_eq!(daemon.len(), 1, "{out:?}");
+        assert_eq!(daemon[0].level, Level::Warn);
+        assert!(daemon[0].message.contains("tts@1") && !daemon[0].message.contains("stt@1"));
+        assert!(out.iter().any(|x| x.subject == "bad"
+            && x.level == Level::Fail
+            && x.message.contains("requires names plugins only")));
+        assert!(out.iter().any(|x| x.subject == "bad"
+            && x.level == Level::Warn
+            && x.message.contains("unknown interface nope@9")));
     }
     #[test]
     fn providers_resolve_collisions_and_are_checked() {
