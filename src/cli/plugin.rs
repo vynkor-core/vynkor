@@ -126,16 +126,25 @@ pub async fn handle(
 }
 
 /// `vyn status` plugin table from the kernel's `GET /plugins`.
-pub async fn status_table(
+/// The kernel's `/plugins` list.
+pub async fn list_plugins(
     port: u16,
     tls: bool,
     cert_path: Option<&std::path::Path>,
     token: Option<&str>,
-) -> anyhow::Result<String> {
+) -> anyhow::Result<Vec<serde_json::Value>> {
     let client = build_client(tls, cert_path)?;
     let body = api_get(&client, &base_url(port, tls), "/plugins", token).await?;
-    let plugins: Vec<serde_json::Value> = serde_json::from_str(&body)?;
-    Ok(render_status_table(&plugins, now_secs()))
+    Ok(serde_json::from_str(&body)?)
+}
+
+/// `vyn status` table; `health` (plugin id → cell) adds a HEALTH column
+/// when not empty.
+pub fn status_table(
+    plugins: &[serde_json::Value],
+    health: &std::collections::HashMap<String, String>,
+) -> String {
+    render_status_table(plugins, now_secs(), health)
 }
 
 fn now_secs() -> u64 {
@@ -155,9 +164,14 @@ fn human_age(s: u64) -> String {
 }
 
 /// One row per plugin, problems first (declared but not connected, except
-/// lazy ones), then by id; a summary line at the end. `registered_at` and
-/// `now` are unix seconds.
-pub fn render_status_table(plugins: &[serde_json::Value], now: u64) -> String {
+/// lazy ones, or unhealthy), then by id; a summary line at the end.
+/// `registered_at` and `now` are unix seconds. A non-empty `health` adds a
+/// HEALTH column (FND-08).
+pub fn render_status_table(
+    plugins: &[serde_json::Value],
+    now: u64,
+    health: &std::collections::HashMap<String, String>,
+) -> String {
     let mut rows: Vec<(bool, String, String, String, String)> = plugins
         .iter()
         .map(|p| {
@@ -169,28 +183,47 @@ pub fn render_status_table(plugins: &[serde_json::Value], now: u64) -> String {
                 _ => "-".to_string(),
             };
             // "registered" = connected; "stopped" / "lazy" = declared only.
-            let ok = matches!(state.as_str(), "registered" | "lazy");
+            let ok = matches!(state.as_str(), "registered" | "lazy")
+                && health.get(&id).is_none_or(|h| h == "ok" || h == "-");
             (ok, id, state, device, since)
         })
         .collect();
     rows.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
     let w = rows.iter().map(|r| r.1.len()).max().unwrap_or(6).max(6);
+    let with_health = !health.is_empty();
     let mut out = format!(
-        "{:<w$}  {:<10} {:<10} {}\n",
+        "{:<w$}  {:<10} {:<10} {:<8}",
         "PLUGIN", "STATE", "DEVICE", "UP"
     );
+    if with_health {
+        out.push_str(" HEALTH");
+    }
+    let mut out = out.trim_end().to_string();
+    out.push('\n');
     for (ok, id, state, device, since) in &rows {
         let mark = if *ok { "" } else { " !" };
-        out.push_str(&format!(
-            "{id:<w$}  {state:<10} {device:<10} {since}{mark}\n"
-        ));
+        let line = if with_health {
+            let h = health.get(id).map(String::as_str).unwrap_or("");
+            format!("{id:<w$}  {state:<10} {device:<10} {since:<8} {h}{mark}")
+        } else {
+            format!("{id:<w$}  {state:<10} {device:<10} {since}{mark}")
+        };
+        out.push_str(line.trim_end());
+        out.push('\n');
     }
     out.push_str(&format!(
-        "{} plugin(s), {} running, {} not running\n",
+        "{} plugin(s), {} running, {} not running",
         rows.len(),
         rows.iter().filter(|r| r.2 == "registered").count(),
-        rows.iter().filter(|r| !r.0).count()
+        rows.iter()
+            .filter(|r| !matches!(r.2.as_str(), "registered" | "lazy"))
+            .count()
     ));
+    if with_health {
+        let bad = rows.iter().filter(|r| r.2 == "registered" && !r.0).count();
+        out.push_str(&format!(", {bad} unhealthy"));
+    }
+    out.push('\n');
     out
 }
 
@@ -430,6 +463,47 @@ mod tests {
     }
 
     #[test]
+    fn status_table_health_column() {
+        let plugins = serde_json::json!([
+            {"plugin_id": "notes", "state": "registered", "registered_at": 1_000, "device_id": "local"},
+            {"plugin_id": "mic", "state": "registered", "registered_at": 1_000, "device_id": "local"},
+            {"plugin_id": "clipboard", "state": "registered", "registered_at": 1_000, "device_id": "local"},
+            {"plugin_id": "stt", "state": "lazy", "registered_at": 0, "device_id": "local"}
+        ]);
+        let health: std::collections::HashMap<String, String> = [
+            ("notes", "ok"),
+            ("mic", "degraded: no device"),
+            ("clipboard", "-"),
+        ]
+        .into_iter()
+        .map(|(a, b)| (a.to_string(), b.to_string()))
+        .collect();
+        let t = render_status_table(plugins.as_array().unwrap(), 1_000 + 60, &health);
+        let lines: Vec<&str> = t.lines().collect();
+        assert!(lines[0].ends_with("HEALTH"), "{t}");
+        assert!(
+            lines[1].starts_with("mic") && lines[1].ends_with("degraded: no device !"),
+            "{t}"
+        );
+        assert!(
+            lines[2].starts_with("clipboard") && lines[2].ends_with(" -"),
+            "{t}"
+        );
+        assert!(
+            lines[3].starts_with("notes") && lines[3].ends_with(" ok"),
+            "{t}"
+        );
+        assert!(
+            lines[4].starts_with("stt") && lines[4].contains("lazy"),
+            "{t}"
+        );
+        assert_eq!(
+            lines[5],
+            "4 plugin(s), 3 running, 0 not running, 1 unhealthy"
+        );
+    }
+
+    #[test]
     fn status_table_puts_problems_first() {
         let plugins = serde_json::json!([
             {"plugin_id": "notes", "state": "registered", "registered_at": 1_000, "device_id": "local"},
@@ -437,7 +511,11 @@ mod tests {
             {"plugin_id": "ai", "state": "registered", "registered_at": 1_000 + 3_600 - 61, "device_id": "local"},
             {"plugin_id": "stt", "state": "lazy", "registered_at": 0, "device_id": "local"}
         ]);
-        let t = render_status_table(plugins.as_array().unwrap(), 1_000 + 3_600);
+        let t = render_status_table(
+            plugins.as_array().unwrap(),
+            1_000 + 3_600,
+            &Default::default(),
+        );
         let lines: Vec<&str> = t.lines().collect();
         assert!(lines[0].starts_with("PLUGIN"));
         assert!(

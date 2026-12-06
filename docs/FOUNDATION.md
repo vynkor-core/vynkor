@@ -17,7 +17,7 @@ release cycle; FND-04/05 stop the same bugs from coming back.
 | FND-05 | One install path for plugins; `vynm` drop-in bugs | manager, kernel | M | `.disabled` bug: vynkor-manager #61 |
 | FND-06 | Release pipeline and signing-key custody | plugins | M | todo |
 | FND-07 | Plugin data schema versions and migrations | plugins, manager | M | todo |
-| FND-08 | `<slug>_status` convention and health in `vyn status` | plugins, kernel | M | todo (needs FND-03) |
+| FND-08 | `<slug>_status` convention and health in `vyn status` | plugins, kernel | M | kernel: HEALTH column in `vyn status` (this PR); plugins: status action in the 23 without one, todo |
 | FND-09 | Config strictness: report unknown keys | kernel | S | todo |
 | FND-10 | Cross-kernel event subscriptions over the bridge | kernel | L | todo |
 | FND-11 | Post-release store smoke test | plugins | S | todo |
@@ -287,6 +287,13 @@ Every plugin exposes `<slug>_status` returning
 Shared helper in `plugins/_shared`; CI checks the action exists. With
 FND-03, `vyn status` calls each one (short timeout, in parallel) and shows
 a health column; `vyn doctor --live` does the same with details.
+
+Kernel side as built: `vyn status` calls `<id>_status` (dashes become
+underscores) on every running local plugin that declares it, 3 s timeout,
+in parallel; lazy and stopped plugins are not woken. A plugin is healthy
+unless the call fails or the answer has `"ok": false`, `"healthy": false`
+or a `checks` entry with `"ok": false`. `-` = no status action.
+`--no-health` skips the calls.
 
 ## FND-09 · Config strictness
 

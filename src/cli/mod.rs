@@ -3,6 +3,7 @@ pub mod complete;
 pub mod device;
 pub mod devices;
 pub mod doctor;
+pub mod health;
 pub mod plugin;
 pub mod tls;
 pub mod token;
@@ -186,6 +187,10 @@ pub enum Commands {
     Status {
         #[arg(short, long, default_value_t = default_config_path())]
         config: String,
+
+        /// Skip the HEALTH column (no `<slug>_status` calls to plugins).
+        #[arg(long)]
+        no_health: bool,
 
         /// JWT bearer token for a secured kernel. Falls back to VYN_JWT_TOKEN.
         #[arg(long)]
