@@ -323,6 +323,14 @@ impl Kernel {
 
         let shutdown_supervisor = Arc::clone(&supervisor);
         let manager = Arc::new(PluginManager::new(supervisor, Arc::clone(&registry)));
+        // FND-01: the operator's providers:/action_providers: choices
+        {
+            let (prefs, unknown) = crate::utils::config::action_preferences(&config);
+            for iface in unknown {
+                warn!(interface = %iface, "providers: names an unknown interface; ignored");
+            }
+            registry.set_action_preferences(prefs);
+        }
         let lazy_configs = PluginLoader::load_all(
             &config.plugins,
             &manager,

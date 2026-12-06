@@ -1903,6 +1903,7 @@ async fn kernel_action_request_preserves_message_id_to_provider() {
             timeout_ms: 1000,
             streaming: false,
             caller_plugin_id: String::new(),
+            target_plugin: String::new(),
         })),
         ..Default::default()
     };
@@ -1968,6 +1969,7 @@ async fn kernel_action_request_stamps_message_id_when_absent() {
             timeout_ms: 1000,
             streaming: false,
             caller_plugin_id: String::new(),
+            target_plugin: String::new(),
         })),
         ..Default::default()
     };
@@ -2404,6 +2406,7 @@ fn action_request_env(action_id: &str, action: &str) -> Envelope {
             timeout_ms: 0,
             streaming: false,
             caller_plugin_id: String::new(),
+            target_plugin: String::new(),
         })),
         ..Default::default()
     }

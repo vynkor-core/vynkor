@@ -122,3 +122,67 @@ fn config_lazy_defaults() {
     assert_eq!(cfg.lazy_idle_stop_secs, 600);
     assert_eq!(cfg.lazy_start_timeout_ms, 10_000);
 }
+
+// FND-01: a target or a configured preference resolves a collision; the
+// chosen plugin must declare the action, live or dormant, and a missing
+// choice is NotFound — never a fallback to the other declarer.
+#[test]
+fn preferences_and_targets_resolve_collisions() {
+    let reg = PluginRegistry::new();
+    live(&reg, "stt", 1, &["stt_transcribe"]);
+    live(&reg, "speech", 2, &["stt_transcribe"]);
+    reg.register_dormant(dormant("lazy", &["stt_transcribe"]));
+    assert!(matches!(
+        reg.find_action_provider_for("stt_transcribe", None),
+        ActionLookup::Ambiguous(_)
+    ));
+
+    let found = |l: ActionLookup| match l {
+        ActionLookup::Found(e) => e.plugin_id.clone(),
+        ActionLookup::Dormant(id) => format!("dormant:{id}"),
+        other => format!("{other:?}"),
+    };
+    assert_eq!(
+        found(reg.find_action_provider_for("stt_transcribe", Some("speech"))),
+        "speech"
+    );
+    assert_eq!(
+        found(reg.find_action_provider_for("stt_transcribe", Some("lazy"))),
+        "dormant:lazy"
+    );
+    assert!(matches!(
+        reg.find_action_provider_for("stt_transcribe", Some("ghost")),
+        ActionLookup::NotFound
+    ));
+    // an empty target is "no target"
+    assert!(matches!(
+        reg.find_action_provider_for("stt_transcribe", Some("")),
+        ActionLookup::Ambiguous(_)
+    ));
+
+    let mut prefs = std::collections::HashMap::new();
+    prefs.insert("stt_transcribe".to_string(), "stt".to_string());
+    reg.set_action_preferences(prefs.clone());
+    assert_eq!(
+        found(reg.find_action_provider_for("stt_transcribe", None)),
+        "stt"
+    );
+    // the caller's target still wins over the config
+    assert_eq!(
+        found(reg.find_action_provider_for("stt_transcribe", Some("speech"))),
+        "speech"
+    );
+    // preferred plugin gone: NotFound, not the other declarer
+    prefs.insert("stt_transcribe".to_string(), "gone".to_string());
+    reg.set_action_preferences(prefs);
+    assert!(matches!(
+        reg.find_action_provider_for("stt_transcribe", None),
+        ActionLookup::NotFound
+    ));
+    // an action without a preference keeps today's rule
+    live(&reg, "notes", 3, &["note_list"]);
+    assert_eq!(
+        found(reg.find_action_provider_for("note_list", None)),
+        "notes"
+    );
+}

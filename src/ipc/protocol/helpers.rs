@@ -238,6 +238,28 @@ pub(crate) fn offline_device_reason(registry: &PluginRegistry, action: &str) -> 
     }
 }
 
+/// FND-01: honest reason for an ACTION_NOT_FOUND when the caller's
+/// `target_plugin` or the operator's configured provider does not serve the
+/// action right now — otherwise it reads as "not installed" while another
+/// plugin declares it.
+pub(crate) fn chosen_provider_reason(
+    registry: &PluginRegistry,
+    action: &str,
+    target: &str,
+) -> Option<String> {
+    if !target.is_empty() {
+        return Some(format!(
+            "target plugin {target} is not running or does not declare {action}"
+        ));
+    }
+    registry.preferred_provider(action).map(|p| {
+        format!(
+            "{action} is configured to be served by {p} (providers:/action_providers:), \
+             which is not running or does not declare it"
+        )
+    })
+}
+
 /// honest reason for an ACTION_NOT_FOUND caused by two or more providers
 /// declaring the same action — otherwise the caller sees "action not found"
 /// for an action that is very much installed. Ids sorted so the text does

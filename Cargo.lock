@@ -3722,9 +3722,9 @@ dependencies = [
 
 [[package]]
 name = "vynkor-sdk"
-version = "0.0.7"
+version = "0.0.8"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c1baf0e93412a1133b9dbfc23ec5eb80d27da80ea5aa457f7dfb8088947168eb"
+checksum = "f00fcba73fdcf0b1b3a7c39b6beb12f675c7011c2abbf44018b6d6f4e3848a6a"
 dependencies = [
  "crc32fast",
  "futures-util",
@@ -3737,9 +3737,9 @@ dependencies = [
 
 [[package]]
 name = "vynkor-wire"
-version = "0.0.5"
+version = "0.0.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "2be26dabf0effe7325976822e68afcdf40b51c22a7acd52d671444e6494141ba"
+checksum = "e383c1d651a972825857599870e61926f7161b3f958e76b54880a9a1894bdc9b"
 dependencies = [
  "crc32fast",
  "hkdf",

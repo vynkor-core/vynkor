@@ -105,6 +105,7 @@ async fn action_request_gets_caller_plugin_id_stamped_and_spoof_overwritten() {
             timeout_ms: 0,
             streaming: false,
             caller_plugin_id: "not_the_real_caller".to_string(),
+            target_plugin: String::new(),
         })),
         ..Default::default()
     };

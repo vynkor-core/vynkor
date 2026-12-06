@@ -165,6 +165,7 @@ async fn run_kernel(cli: Cli) -> Result<()> {
             params,
             timeout_ms,
             permissions,
+            target,
             config,
         } => {
             vynkor::cli::call::handle(
@@ -173,6 +174,7 @@ async fn run_kernel(cli: Cli) -> Result<()> {
                 params.as_deref(),
                 timeout_ms,
                 &permissions,
+                target.as_deref(),
             )
             .await?;
         }

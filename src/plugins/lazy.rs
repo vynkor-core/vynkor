@@ -240,7 +240,10 @@ impl LazyStarter {
             // as dormant, that would loop
             let served = request_action(&msg).is_some_and(|action| {
                 matches!(
-                    self.registry.find_action_provider(&action),
+                    // FND-01: "does this plugin declare it", also when
+                    // several plugins do and the router picked this one
+                    self.registry
+                        .find_action_provider_for(&action, Some(&plugin_id)),
                     ActionLookup::Found(p) if p.plugin_id == plugin_id
                 )
             });
