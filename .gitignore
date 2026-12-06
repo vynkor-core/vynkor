@@ -47,3 +47,6 @@ data/tmp/
 .worktrees/
 .cargo/
 .codegraph/
+
+# fuzz build output (vynkor-tung)
+target-fuzz/
