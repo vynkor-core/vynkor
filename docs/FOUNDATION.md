@@ -10,11 +10,11 @@ release cycle; FND-04/05 stop the same bugs from coming back.
 
 | ID | Task | Repos | Size | Status |
 |----|------|-------|------|--------|
-| FND-01 | Interfaces and explicit providers instead of a flat action namespace | wire, kernel, sdk×3, plugins | L | wire 0.0.6, sdk-python/cpp merged; sdk 0.0.8 + kernel routing in review; plugins `implements` next |
-| FND-02 | Dependency contract: hard vs optional, checked in CI | plugins, kernel | M | checker, `uses`, fixes: plugins PR; doctor: this PR |
-| FND-03 | `vyn call`: invoke plugin actions from the kernel CLI | kernel | S | `vyn call` done; retiring `vyn-act` follows the next kernel release |
+| FND-01 | Interfaces and explicit providers instead of a flat action namespace | wire, kernel, sdk×3, plugins | L | done: wire 0.0.6, sdk 0.0.8, sdk-python/cpp, kernel 0.1.6 routing, stt/tts/speech `implements` |
+| FND-02 | Dependency contract: hard vs optional, checked in CI | plugins, kernel | M | checker + `uses` in CI, doctor in 0.1.6; `uses` names interfaces (`tts@1`): this PR; runtime warning todo |
+| FND-03 | `vyn call`: invoke plugin actions from the kernel CLI | kernel | S | done: `vyn call` in 0.1.6; `vyn-act` removed, test scripts use `vyn call` |
 | FND-04 | Behavioural conformance kit for every SDK | wire, sdk×3 | M | todo |
-| FND-05 | One install path for plugins; `vynm` drop-in bugs | manager, kernel | M | `.disabled` bug: vynkor-manager #61 |
+| FND-05 | One install path for plugins; `vynm` drop-in bugs | manager, kernel | M | `.disabled` bug fixed in vynm 0.1.1; `install --dev` / `adopt` todo |
 | FND-06 | Release pipeline and signing-key custody | plugins | M | todo |
 | FND-07 | Plugin data schema versions and migrations | plugins, manager | M | todo |
 | FND-08 | `<slug>_status` convention and health in `vyn status` | plugins, kernel | M | kernel: HEALTH column in `vyn status` (this PR); plugins: status action in the 23 without one, todo |
@@ -141,7 +141,9 @@ that name another plugin's action (prototype in
 - Keep `requires` = **hard**: loader orders and refuses as today.
 - Add `"uses": ["secrets", "tts"]` = **optional**: no ordering or refusal;
   `vyn doctor` prints "optional dependency X not configured: feature Y off".
-  `uses` may name an interface (`"tts@1"`) once FND-01 lands.
+  `uses` may name an interface (`"tts@1"`): any configured plugin whose
+  manifest `implements` it satisfies the dependency (`tts` or `speech`).
+  `requires` names plugins only, since the loader starts them first.
 - CI (`check-requires.py`): every action a plugin calls must belong to a
   plugin in its `requires` or `uses`, or be in the script's small allowlist
   (`agent`). New violations fail; the script prints the exact line to add.
