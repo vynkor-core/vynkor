@@ -127,7 +127,11 @@ async fn run_kernel(cli: Cli) -> Result<()> {
             }
             daemonize_and_run(&cfg, &config, debug)?;
         }
-        Commands::Status { config, token } => {
+        Commands::Status {
+            config,
+            token,
+            no_health,
+        } => {
             let cfg = load_config(&config)?;
             utils::logging::try_init(&cfg.log_level);
             let shown = std::fs::canonicalize(&config)
@@ -142,7 +146,7 @@ async fn run_kernel(cli: Cli) -> Result<()> {
                 println!("vynkor is running (PID: {})", pid);
                 let token = token.or_else(|| std::env::var("VYN_JWT_TOKEN").ok());
                 let cert_path = vynkor::utils::config::effective_tls_cert_path(&cfg);
-                match plugin::status_table(
+                match plugin::list_plugins(
                     cfg.port,
                     cfg.tls,
                     cert_path.as_deref(),
@@ -150,7 +154,14 @@ async fn run_kernel(cli: Cli) -> Result<()> {
                 )
                 .await
                 {
-                    Ok(table) => print!("\n{table}"),
+                    Ok(plugins) => {
+                        let health = if no_health {
+                            Default::default()
+                        } else {
+                            vynkor::cli::health::collect(&cfg, &plugins).await
+                        };
+                        print!("\n{}", plugin::status_table(&plugins, &health));
+                    }
                     Err(e) => eprintln!("plugins: {e}"),
                 }
             } else {
