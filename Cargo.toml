@@ -33,6 +33,8 @@ name = "integration"
 path = "tests/integration/mod.rs"
 
 [dependencies]
+# `vyn call` connects as a client (src/cli/call.rs)
+vynkor-sdk = "0.0.7"
 vynkor-wire = { version = "0.0.5", features = ["manifest"] }
 tokio = { version = "1", features = ["full"] }
 
@@ -119,7 +121,6 @@ otel = ["tracing-opentelemetry", "opentelemetry", "opentelemetry_sdk", "opentele
 tokio = { version = "1", features = ["test-util"] }
 clap_complete = "4"
 crc32fast = "1"
-vynkor-sdk = "0.0.7"
 tower = "0.5"
 mockito = "1"
 tempfile = "3"
