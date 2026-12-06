@@ -31,7 +31,8 @@ whenever `PROTOCOL_VERSION` (vynkor-wire), `MIN_SUPPORTED_PROTOCOL_VERSION`
 |---|---|---|---|
 | `vyn` 0.1.3 (tag `v0.1.3`) | 0.0.4 | 1.7 | 1.5 – 1.7, newer 1.x minors, empty |
 | `vyn` 0.1.4 (tag `v0.1.4`) | 0.0.5 | 1.8 | 1.5 – 1.8, newer 1.x minors, empty |
-| `vyn` 0.1.5 (tag `v0.1.5`), `develop` | 0.0.5 | 1.8 | 1.5 – 1.8, newer 1.x minors, empty |
+| `vyn` 0.1.5 (tag `v0.1.5`) | 0.0.5 | 1.8 | 1.5 – 1.8, newer 1.x minors, empty |
+| `vyn` 0.1.6 (tag `v0.1.6`), `develop` | 0.0.6 | 1.9 | 1.5 – 1.9, newer 1.x minors, empty |
 
 vynkor-wire 0.0.5 (published 2026-12-01) carries protocol 1.8 —
 permissions 20–24 (wifi, bluetooth, input, camera, hotkey) — and moves the
@@ -40,13 +41,20 @@ accepts plugins declaring the new permissions once it is built against it,
 so `wifi`, `bluetooth`, `input` (and later webcam/hotkey) need kernel
 0.1.4 or newer. vynkor-sdk 0.0.6 and 0.0.7 are built on wire 0.0.5; 0.0.7 makes `recv()` cancel-safe.
 
+vynkor-wire 0.0.6 (published 2026-12-06) carries protocol 1.9 —
+`ActionRequest.target_plugin` — and the interface catalog (`stt@1`,
+`tts@1`) plus `implements` / `uses` in `plugin.json`. Kernel 0.1.6 routes by
+`target_plugin` and the `providers:` / `action_providers:` config; older
+kernels ignore the field and keep refusing shared actions. vynkor-sdk 0.0.8
+(wire 0.0.6) adds `send_action_to`.
+
 ## SDKs
 
 | SDK | Released | Wire / proto | Sends `protocol_version` | Golden frames in CI |
 |---|---|---|---|---|
-| Rust `vynkor-sdk` | 0.0.7 (crates.io) | vynkor-wire 0.0.5 → 1.8 | yes (0.0.6; 0.0.5 sends it empty) | via vynkor-wire |
-| C++ `vynkor-sdk-cpp` | 0.0.1 (tag; build from source) | vendored proto 1.8 on `main` (#16) | from `main` after 0.0.1 (#12) | yes (#11) |
-| Python `vynkor-sdk-python` | 0.0.3 (`pyproject.toml`; install from git) | vendored proto 1.8 on `main` (#16) | from `main` after 0.0.3 (#14) | yes (#13) |
+| Rust `vynkor-sdk` | 0.0.8 (crates.io) | vynkor-wire 0.0.6 → 1.9 | yes (0.0.6; 0.0.5 sends it empty) | via vynkor-wire |
+| C++ `vynkor-sdk-cpp` | 0.0.1 (tag; build from source) | vendored proto 1.9 on `main` (#18) | from `main` after 0.0.1 (#12) | yes (#11) |
+| Python `vynkor-sdk-python` | 0.0.4 (`pyproject.toml`; install from git) | vendored proto 1.9 on `main` (#18) | from `main` after 0.0.3 (#14) | yes (#13) |
 | Android client (Rust core) | not released | vynkor-wire → 1.7 | yes | — |
 
 The three SDKs expose the same client surface (UDS and WebSocket transport,
@@ -63,6 +71,7 @@ additive.
 
 | Protocol | Change | Older peer |
 |---|---|---|
+| 1.9 | `ActionRequest.target_plugin`: deliver to exactly that provider when several declare the action (FND-01) | 1.5 – 1.8 plugins accepted; a 1.8 kernel ignores the field |
 | 1.8 | `PermissionType` gains `PERMISSION_WIFI` (20), `PERMISSION_BLUETOOTH` (21), `PERMISSION_INPUT` (22), `PERMISSION_CAMERA` (23), `PERMISSION_HOTKEY` (24) | 1.5 – 1.7 plugins accepted; a 1.7 kernel rejects plugins *declaring* the new permissions |
 | 1.7 | E-01 per-device credentials: `DeviceState.REVOKED`, `DeviceInfo.created` / `expires` | 1.5 / 1.6 plugins accepted |
 | 1.6 | D-01 device identity: `PluginRegister` gains `device_id`, `os`, `arch`, `os_version`, `capabilities`, `protocol_version`, `user_id`; `PluginManifest` gains `platforms`, `action_specs` | 1.5 plugins accepted |
