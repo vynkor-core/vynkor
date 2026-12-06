@@ -160,6 +160,22 @@ async fn run_kernel(cli: Cli) -> Result<()> {
         Commands::Doctor { config } => {
             vynkor::cli::doctor::handle(&config)?;
         }
+        Commands::Call {
+            action,
+            params,
+            timeout_ms,
+            permissions,
+            config,
+        } => {
+            vynkor::cli::call::handle(
+                &config,
+                &action,
+                params.as_deref(),
+                timeout_ms,
+                &permissions,
+            )
+            .await?;
+        }
         Commands::Logs { lines, config } => {
             let cfg = load_config(&config)?;
             utils::logging::try_init(&cfg.log_level);

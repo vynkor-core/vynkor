@@ -76,6 +76,7 @@ vyn doctor                                     # preflight: config, plugins, col
 vyn start --config ~/.config/vyn/config.yaml
 vyn status                                     # pid + every plugin's state
 vynm install ai network database               # signed plugins from the registry
+vyn call db_get '{"key":"greeting"}'          # call any plugin action, print its result
 vyn device connect --name my-phone             # → QR, scan with the Android app
 ```
 

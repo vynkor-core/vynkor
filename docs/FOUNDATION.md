@@ -12,7 +12,7 @@ release cycle; FND-04/05 stop the same bugs from coming back.
 |----|------|-------|------|--------|
 | FND-01 | Interfaces and explicit providers instead of a flat action namespace | wire, kernel, sdk×3, plugins | L | design below |
 | FND-02 | Dependency contract: hard vs optional, checked in CI | plugins, kernel | M | checker, `uses`, fixes: plugins PR; doctor: this PR |
-| FND-03 | `vyn call`: invoke plugin actions from the kernel CLI | kernel | S | todo |
+| FND-03 | `vyn call`: invoke plugin actions from the kernel CLI | kernel | S | `vyn call` done; retiring `vyn-act` follows the next kernel release |
 | FND-04 | Behavioural conformance kit for every SDK | wire, sdk×3 | M | todo |
 | FND-05 | One install path for plugins; `vynm` drop-in bugs | manager, kernel | M | `.disabled` bug: vynkor-manager #61 |
 | FND-06 | Release pipeline and signing-key custody | plugins | M | todo |
