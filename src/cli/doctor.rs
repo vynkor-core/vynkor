@@ -8,6 +8,8 @@
 //! - per plugin: the binary exists and is executable; its `plugin.json`
 //!   passes the same validation the loader runs before spawning (kernel
 //!   compatibility, permissions); `config_schema.required` env keys are set;
+//! - `requires` (hard) and `uses` (optional) dependencies that are not
+//!   configured;
 //! - action names declared by more than one plugin (the router refuses to
 //!   route those, so every call fails with ACTION_NOT_FOUND);
 //! - sandboxed plugins: user namespaces are available.
@@ -127,6 +129,50 @@ pub fn action_collisions(manifests: &[(String, Value)]) -> BTreeMap<String, Vec<
     by_action
 }
 
+/// Declared dependencies that are not configured. `requires` (hard): the
+/// loader refuses the dependent plugin, so that is a failure. `uses`
+/// (optional): the plugin runs with a feature off, so that is a warning.
+pub fn dependency_findings(manifests: &[(String, Value)]) -> Vec<Finding> {
+    let configured: std::collections::BTreeSet<&str> =
+        manifests.iter().map(|(id, _)| id.as_str()).collect();
+    let mut out = Vec::new();
+    for (id, m) in manifests {
+        let missing = |key: &str| -> Vec<String> {
+            m[key]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(Value::as_str)
+                .filter(|d| !configured.contains(d))
+                .map(str::to_string)
+                .collect()
+        };
+        let hard = missing("requires");
+        if !hard.is_empty() {
+            out.push(f(
+                Level::Fail,
+                id,
+                format!(
+                    "requires {} but it is not configured: the kernel will refuse to load {id}",
+                    hard.join(", ")
+                ),
+            ));
+        }
+        let soft = missing("uses");
+        if !soft.is_empty() {
+            out.push(f(
+                Level::Warn,
+                id,
+                format!(
+                    "optional dependenc(ies) not configured: {} (the features that need them are off)",
+                    soft.join(", ")
+                ),
+            ));
+        }
+    }
+    out
+}
+
 /// Can this host create user namespaces (needed by `sandbox: true`)?
 /// `None` when it can't be told from /proc.
 pub fn userns_available(root: &Path) -> Option<bool> {
@@ -185,6 +231,7 @@ pub fn check_config(cfg: &Config) -> Vec<Finding> {
             manifests.push((def.id.clone(), m));
         }
     }
+    out.extend(dependency_findings(&manifests));
     for (action, ids) in action_collisions(&manifests) {
         out.push(f(
             Level::Fail,
@@ -352,5 +399,28 @@ mod tests {
         )
         .unwrap();
         assert_eq!(userns_available(root.path()), Some(false));
+    }
+    #[test]
+    fn missing_requires_fail_and_missing_uses_warn() {
+        let ms = vec![
+            (
+                "notes".to_string(),
+                json!({"requires": ["database"], "uses": ["secrets"], "actions": []}),
+            ),
+            ("database".to_string(), json!({"actions": []})),
+            (
+                "rss".to_string(),
+                json!({"requires": ["database", "network"], "actions": []}),
+            ),
+        ];
+        let out = dependency_findings(&ms);
+        assert_eq!(out.len(), 2, "{out:?}");
+        assert!(out.iter().any(|x| x.level == Level::Warn
+            && x.subject == "notes"
+            && x.message.contains("secrets")));
+        assert!(out.iter().any(|x| x.level == Level::Fail
+            && x.subject == "rss"
+            && x.message.contains("network")
+            && !x.message.contains("database")));
     }
 }

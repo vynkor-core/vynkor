@@ -1,0 +1,312 @@
+# Foundation tasks (FND)
+
+Cross-repo work that makes the platform hold up as plugins multiply. Not new
+features: each task removes a class of bug that has already happened at least
+once. Every "Evidence" line was checked against the code on 2026-12-06.
+
+Order of work: FND-01 → FND-03 → FND-02 → FND-04 → FND-05, then the rest.
+FND-01/02/03 are small to medium and close the failures seen in the last
+release cycle; FND-04/05 stop the same bugs from coming back.
+
+| ID | Task | Repos | Size | Status |
+|----|------|-------|------|--------|
+| FND-01 | Interfaces and explicit providers instead of a flat action namespace | wire, kernel, sdk×3, plugins | L | design below |
+| FND-02 | Dependency contract: hard vs optional, checked in CI | plugins, kernel | M | checker, `uses`, fixes: plugins PR; doctor: this PR |
+| FND-03 | `vyn call`: invoke plugin actions from the kernel CLI | kernel | S | todo |
+| FND-04 | Behavioural conformance kit for every SDK | wire, sdk×3 | M | todo |
+| FND-05 | One install path for plugins; `vynm` drop-in bugs | manager, kernel | M | `.disabled` bug: vynkor-manager #61 |
+| FND-06 | Release pipeline and signing-key custody | plugins | M | todo |
+| FND-07 | Plugin data schema versions and migrations | plugins, manager | M | todo |
+| FND-08 | `<slug>_status` convention and health in `vyn status` | plugins, kernel | M | todo (needs FND-03) |
+| FND-09 | Config strictness: report unknown keys | kernel | S | todo |
+| FND-10 | Cross-kernel event subscriptions over the bridge | kernel | L | todo |
+| FND-11 | Post-release store smoke test | plugins | S | todo |
+
+Already closed (checked, kept here so nobody re-opens them):
+
+- Plugin registration token minted by the supervisor — vynkor #157
+  (`feat(supervisor): mint the registration token…`). vynm/store installs no
+  longer need a hand-made `VYN_JWT_TOKEN`.
+- PERF-1 (router replies blocking on `.send().await`):
+  `src/ipc/protocol/helpers.rs:105` is non-blocking.
+- PERF-2 (sync SQLite on the async runtime): event store work goes through
+  `spawn_blocking` (`src/events/store.rs:153`), WAL since #182.
+- MA-01 / MA-09 (monoliths): `src/ipc/protocol/` and
+  `src/plugins/supervisor/` are already module trees.
+
+---
+
+## FND-01 · Interfaces and explicit providers
+
+### Problem
+
+Action names are one global namespace. When two running plugins declare the
+same action, the registry moves it to `ambiguous_actions` and **every call to
+it is refused** (`src/plugins/registry.rs:113-119`, `:553`, `:735-743`); the
+caller gets `ACTION_NOT_FOUND` with an "ambiguous" reason
+(`src/ipc/protocol/helpers.rs:243`).
+
+This is correct as a safety rule (silently picking a winner would hide a
+misconfiguration), but the platform now *needs* several plugins that
+implement the same thing:
+
+- `speech` declares `stt_*` and `tts_*`; so do `stt` and `tts`.
+- `connectivity` replaced `wifi` + `bluetooth`; old drop-ins still name them.
+- Cloud vs local backends (OpenAI STT vs sherpa) are the next obvious pairs.
+
+`ActionRequest` (`vynkor-wire/proto`, message `ActionRequest`, fields 1-6)
+has no way to say *which* provider is meant, and the config has no way to
+pick one. Result seen on 2026-12-04: `vynm update` re-enabled `stt` next to
+`speech`, and every `stt_*` call on the machine silently became unroutable.
+
+### Design
+
+Three additive pieces; nothing existing changes meaning.
+
+1. **Interface tag in `plugin.json`.** Optional
+   `"implements": ["stt@1", "tts@1"]`. An interface is a named, versioned set
+   of action names with schemas, kept in `vynkor-wire/interfaces/<name>.json`
+   (`stt@1` = `stt_transcribe`, `stt_models`, `stt_listen_start`,
+   `stt_listen_stop`). CI in vynkor-plugins checks that a plugin claiming an
+   interface declares all of its actions with compatible schemas.
+
+2. **Operator choice in config.**
+   ```yaml
+   providers:
+     stt: speech          # interface → plugin id
+     tts: speech
+   actions:               # rare per-action override, wins over providers:
+     tts_speak_stream: tts
+   ```
+   Routing order in `find_action_provider`: explicit `actions:` entry →
+   `providers:` entry for an interface that contains the action → today's
+   rule (single declarer, else ambiguous). A configured provider that is not
+   running is `ACTION_NOT_FOUND` with that reason — never a fallback to the
+   other declarer.
+
+3. **Caller-side targeting.** New optional field
+   `string target_plugin = 7;` in `ActionRequest`. Empty = routing above.
+   Set = route to exactly that plugin or fail. Needed by tools such as the
+   desktop's "test this provider" button and by plugins that wrap another
+   implementation of the same interface (`speech` → `stt`). Protobuf field
+   addition, so old SDKs and kernels keep working; the kernel ignores it
+   below the protocol version that introduces it.
+
+`vyn doctor` already reports collisions (`src/cli/doctor.rs`,
+`action_collisions`); it should then say "add `providers: stt: <id>`"
+instead of "run only one of them".
+
+### Steps
+
+1. wire: `target_plugin` field + interface files + protocol minor bump.
+2. kernel: config `providers:` / `actions:`, routing order, doctor hint,
+   tests for every order case and for the not-running provider.
+3. sdk×3: expose `target_plugin` on the call API.
+4. plugins: `implements` in stt, tts, speech, connectivity; CI check.
+
+### Acceptance
+
+`stt` and `speech` run side by side with `providers: {stt: speech}`; every
+`stt_*` call reaches `speech`; removing the line restores today's
+"ambiguous" refusal; a call with `target_plugin: stt` reaches `stt`.
+
+---
+
+## FND-02 · Dependency contract
+
+### Problem
+
+`requires` in `plugin.json` is the only dependency signal, and nothing
+checks it. The loader starts declared deps first and refuses a plugin whose
+dep is not configured (`src/plugins/loader.rs:69-71`), but undeclared deps
+are invisible until a call fails at runtime.
+
+plugins#158 fixed five plugins that stored data in `database` without
+declaring it (found by the nightly e2e). A static scan of string literals
+that name another plugin's action (prototype in
+`vynkor-plugins/scripts/check-requires.py`) finds more of the same class on
+2026-12-06:
+
+- hard, broken without the dep: `clipboard`, `library`, `metrics`, `rss`,
+  `tasks`, `uptime` → `database`; `ai`, `rss`, `search`, `uptime`,
+  `weather`, `github` → `network`; `chats` → `ai`, `vector-db`;
+  `sync-client` → `sync`; `vector-db` → `ai` (embeddings).
+- optional, the plugin degrades: `secrets` (vault-first, env fallback),
+  `notify` → `tts`, `telegram-bot` → `stt`/`tts`, `daemon` → `input`.
+- dynamic: `agent` calls whatever tools the operator grants; it cannot list
+  its deps statically and is exempt.
+
+### Design
+
+- Keep `requires` = **hard**: loader orders and refuses as today.
+- Add `"uses": ["secrets", "tts"]` = **optional**: no ordering or refusal;
+  `vyn doctor` prints "optional dependency X not configured: feature Y off".
+  `uses` may name an interface (`"tts@1"`) once FND-01 lands.
+- CI (`check-requires.py`): every action a plugin calls must belong to a
+  plugin in its `requires` or `uses`, or be in the script's small allowlist
+  (`agent`). New violations fail; the script prints the exact line to add.
+- Kernel, later: when a plugin calls an action whose provider is in neither
+  list, log one warning per (caller, provider) pair. Cheap runtime net for
+  dynamic calls the static scan cannot see.
+
+### Acceptance
+
+The checker runs in vynkor-plugins CI with zero violations; every hard edge
+above is in `requires`.
+
+---
+
+## FND-03 · `vyn call`
+
+### Problem
+
+The kernel CLI cannot invoke a plugin action. The REST API has health,
+plugin lifecycle, devices and metrics only (`src/api/server.rs:97-138`).
+The workaround is `vyn-act`, a separate binary in
+`vynkor-plugins/scripts/vyn-act` that registers as a fake plugin; the copy in
+`~/.local/bin` went stale and broke live tests twice. Because of this,
+`vyn status` cannot poll `<slug>_status` and `vyn doctor` cannot check
+running plugins.
+
+### Design
+
+`vyn call <action> [params_json|@file] [--timeout-ms N] [--target PLUGIN]`.
+Connects to the kernel socket the way `vyn-act` does, authenticates with the
+local admin token (the same short-lived token other CLI commands use),
+prints `data_json` on success, the error code and message on stderr with
+exit 1 otherwise. `--target` uses FND-01's `target_plugin`. Then delete
+`scripts/vyn-act` and point `test-kernel.sh` / `nightly-e2e.sh` at
+`vyn call`.
+
+### Acceptance
+
+`vyn call notes_list '{}'` works against a running kernel; a failing action
+exits 1 (`vyn-act` always exits 0 today); nightly e2e uses it.
+
+---
+
+## FND-04 · SDK conformance kit
+
+### Problem
+
+The same protocol bugs had to be found and fixed three times, once per SDK:
+`recv` not cancel-safe (Rust sdk 0.0.7, Python sdk-python#17) and a dropped
+kernel connection exiting 0 instead of failing (sdk 0.0.6, sdk-python#17,
+sdk-cpp#17). The shared `golden_frames.json` covers byte-level framing
+only; behaviour (disconnects, bursts, fragmentation under load, timeouts,
+confirmation flow) is tested separately and unevenly in each SDK.
+
+### Design
+
+A scripted fake kernel in `vynkor-wire` (`wire-conformance` binary) that
+plays scenarios from data files, plus a tiny "echo plugin" in each SDK that
+the kernel spawns. Scenarios, first set:
+
+1. register → ack → 1000 requests in a burst, all answered in order of ids;
+2. kernel closes the socket mid-request → plugin exits non-zero within 1 s;
+3. 4 MiB request split into fragments with a slow sender;
+4. event subscribe → 500 events while requests are in flight (the
+   cancel-safety case);
+5. request timeout → late response is dropped, next request still works;
+6. confirmation-required action round trip.
+
+Each SDK's CI downloads the wire release's `wire-conformance` and runs all
+scenarios. A new SDK is "supported" only when all pass.
+
+---
+
+## FND-05 · One install path; vynm drop-in bugs
+
+### Problem
+
+Plugins reach a machine two ways: `vynm install` (ledger, digests, rollback)
+and hand-written config entries pointing at local builds. On the
+maintainer's machine on 2026-12-04, `vynm verify` reported 15 of 29 ledger
+trees TAMPERED (local rebuilds over store installs), and `speech`,
+`telegram`, `mqtt`, `network` etc. were outside the ledger entirely, so
+`vynm update` could not update them.
+
+Bug fixed with this doc: `write_plugin_config`
+(`vynkor-manager/src/dropin.rs:86`) only looked for `<slug>.yaml`; when the
+operator had disabled the plugin (`<slug>.yaml.disabled`), `vynm update`
+and `vynm install` created a fresh enabled drop-in — that is how `stt` came
+back next to `speech`.
+
+### Design
+
+- `vynm install --dev <dir>`: install a local build into the ledger marked
+  `source: dev` with its digest; `verify` reports `DEV` (not TAMPERED);
+  `update` skips `dev` entries unless `--include-dev`.
+- `vynm adopt <slug>`: take an existing hand-configured plugin into the
+  ledger (records its current tree as `dev`).
+- `vyn doctor`: warn about configured plugins that are not in the ledger.
+
+---
+
+## FND-06 · Release pipeline and key custody
+
+The plugin store can only be released from the maintainer's laptop: the
+GitHub environment `release` has no secrets, so `release.yml` fails at
+Package. The signing seed is a plain file. Rotation and revocation
+(`revoked` in `registry.json`) have never been exercised.
+
+- Split build from signing: CI builds and uploads unsigned archives as an
+  artifact; `scripts/sign-and-publish.sh` on the maintainer machine
+  downloads them, checks digests, signs, publishes and opens the registry
+  PR. The key never leaves the laptop; builds stay reproducible on
+  ubuntu-22.04.
+- Keep the seed encrypted at rest (age/gpg) and decrypt only for the
+  signing step.
+- Rehearse rotation on a staging bucket: second key, `vynm` accepting both,
+  revoke the first, publish, install.
+
+---
+
+## FND-07 · Plugin data migrations
+
+Plugins keep data in `database` (KV) or their own SQLite files, and each
+handles format changes ad hoc (`vector-db/src/migrate.rs`,
+`scheduler/src/model.rs`, `chats/src/schema.rs`); most have nothing.
+`vynm rollback` restores the binary but not the data, so an update that
+migrates data forward and then gets rolled back leaves the old binary
+reading new data.
+
+- Convention in `plugins/_shared`: a `schema_version` key per plugin
+  namespace; ordered forward migrations run at start; a plugin refuses to
+  start on a version newer than it knows (clear error instead of corrupting
+  data).
+- `vynm update` snapshots the plugin's data dir and its `database`
+  namespace before applying; `rollback` restores both.
+
+---
+
+## FND-08 · Status convention and health
+
+Every plugin exposes `<slug>_status` returning
+`{"ok": bool, "version": "...", "checks": [{"name", "ok", "detail"}]}`.
+Shared helper in `plugins/_shared`; CI checks the action exists. With
+FND-03, `vyn status` calls each one (short timeout, in parallel) and shows
+a health column; `vyn doctor --live` does the same with details.
+
+## FND-09 · Config strictness
+
+`Config` and `PluginDef` deserialize without `deny_unknown_fields`
+(deliberate, `src/utils/config.rs:307`), so a typo in a key is ignored
+silently. Keep loading lenient; make `vyn doctor` collect unknown keys
+(`serde_ignored`) and report each with the closest known key.
+
+## FND-10 · Cross-kernel event subscriptions
+
+The bridge relays actions but not host→client event subscriptions
+(documented in `vynkor-plugins/plugins/sync-client/README.md`, "Known
+limitation"). Events reach only subscribers connected to the same kernel,
+so multi-device sync works only within one kernel. Needed before any
+multi-device feature: relay `Subscribe` through the bridge, replay from the
+event store on reconnect (`since` cursor), at-least-once with ids.
+
+## FND-11 · Post-release store smoke
+
+After every publish: a clean ubuntu-22.04 container installs the kernel
+release and each released plugin from the live store with `vynm install`,
+starts the kernel, and runs `vyn call <slug>_status`. Catches unsigned or
+mis-signed entries, a broken `archive_url`, and glibc drift.
