@@ -2371,3 +2371,90 @@ async fn get_manifest_for_dormant_returns_specs() {
 
     let _ = shutdown_tx.send(());
 }
+
+/// Answer every routed ActionRequest with `{"by": "<id>"}` until the
+/// connection closes.
+fn spawn_echo_provider(mut provider: VynkorClient, id: &'static str) {
+    tokio::spawn(async move {
+        while let Ok(env) = provider.recv().await {
+            if let Some(vynkor::proto::vynkor::envelope::Payload::ActionRequest(req)) = env.payload
+            {
+                let resp = vynkor::proto::vynkor::Envelope {
+                    payload: Some(vynkor::proto::vynkor::envelope::Payload::ActionResponse(
+                        vynkor::proto::vynkor::ActionResponse {
+                            action_id: req.action_id,
+                            status: ActionStatus::ActionOk as i32,
+                            data_json: format!(r#"{{"by":"{id}"}}"#).into_bytes(),
+                            error: String::new(),
+                        },
+                    )),
+                    ..Default::default()
+                };
+                if provider.send("kernel", resp).await.is_err() {
+                    break;
+                }
+            }
+        }
+    });
+}
+
+#[tokio::test]
+async fn providers_preference_and_target_plugin_route_a_shared_action() {
+    // FND-01: two plugins declare the same action. Without a choice the call
+    // is refused (as above); the operator's preference or the caller's
+    // target_plugin picks one; a target that does not serve it is NotFound
+    // with a reason, never the other declarer.
+    let sock = "/tmp/vynkor_integ_action_providers.sock";
+    let (shutdown_tx, registry, _bus) = start_kernel(sock, 19345).await;
+    for id in ["stt-a", "speech-b"] {
+        let mut p = VynkorClient::connect(sock).await.unwrap();
+        p.register(
+            id,
+            PluginManifest {
+                actions: vec!["stt_transcribe".to_string()],
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+        spawn_echo_provider(p, if id == "stt-a" { "stt-a" } else { "speech-b" });
+    }
+    let mut requester = VynkorClient::connect(sock).await.unwrap();
+    requester
+        .register("caller", PluginManifest::default())
+        .await
+        .unwrap();
+
+    let resp = call_shared(&mut requester, "").await;
+    assert_eq!(resp.status, ActionStatus::ActionNotFound as i32);
+
+    let mut prefs = std::collections::HashMap::new();
+    prefs.insert("stt_transcribe".to_string(), "speech-b".to_string());
+    registry.set_action_preferences(prefs);
+    let resp = call_shared(&mut requester, "").await;
+    assert_eq!(resp.status, ActionStatus::ActionOk as i32, "{}", resp.error);
+    assert_eq!(resp.data_json, br#"{"by":"speech-b"}"#);
+
+    let resp = call_shared(&mut requester, "stt-a").await;
+    assert_eq!(resp.status, ActionStatus::ActionOk as i32, "{}", resp.error);
+    assert_eq!(resp.data_json, br#"{"by":"stt-a"}"#);
+
+    let resp = call_shared(&mut requester, "ghost").await;
+    assert_eq!(resp.status, ActionStatus::ActionNotFound as i32);
+    assert!(resp.error.contains("target plugin ghost"), "{}", resp.error);
+
+    let _ = shutdown_tx.send(());
+}
+
+/// What the shared-action call returned.
+type SharedResp = vynkor::proto::vynkor::ActionResponse;
+
+async fn call_shared(r: &mut VynkorClient, target: &str) -> SharedResp {
+    timeout(
+        Duration::from_secs(3),
+        r.send_action_to(target, "stt_transcribe", b"{}", 2000),
+    )
+    .await
+    .unwrap()
+    .unwrap()
+}

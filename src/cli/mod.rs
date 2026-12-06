@@ -213,6 +213,10 @@ pub enum Commands {
         /// one the provider declares for the action is added automatically.
         #[arg(long = "permission")]
         permissions: Vec<String>,
+        /// Send the call to exactly this plugin when several declare the
+        /// action (otherwise config `providers:` decides).
+        #[arg(long)]
+        target: Option<String>,
         #[arg(short, long, default_value_t = default_config_path())]
         config: String,
     },

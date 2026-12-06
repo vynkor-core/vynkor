@@ -13,6 +13,9 @@
 //! the action's provider declares for it in `plugin.json` (plus any
 //! `--permission`), not a blanket grant. Without `jwt_secret` (a no-auth dev
 //! kernel) it registers with the same permissions in its manifest.
+//!
+//! `--target PLUGIN` sets `ActionRequest.target_plugin` (protocol 1.9): the
+//! call goes to exactly that plugin when several declare the action.
 
 use std::path::Path;
 use std::time::{Duration, Instant};
@@ -89,6 +92,7 @@ pub async fn call(
     params: String,
     timeout_ms: u32,
     permissions: Vec<String>,
+    target: Option<&str>,
 ) -> anyhow::Result<Outcome> {
     let client_id = format!("vyn-cli-{}", std::process::id());
     let socket = cfg.socket_path.as_str();
@@ -149,6 +153,7 @@ pub async fn call(
                     action: action.to_string(),
                     params_json: params.into_bytes(),
                     timeout_ms,
+                    target_plugin: target.unwrap_or_default().to_string(),
                     ..Default::default()
                 })),
                 ..Default::default()
@@ -201,11 +206,12 @@ pub async fn handle(
     params: Option<&str>,
     timeout_ms: u32,
     extra_permissions: &[String],
+    target: Option<&str>,
 ) -> anyhow::Result<()> {
     let cfg = load_config(config_path)?;
     let params = read_params(params)?;
     let perms = permissions_for(required_permission(&cfg, action), extra_permissions)?;
-    match call(&cfg, action, params, timeout_ms, perms).await? {
+    match call(&cfg, action, params, timeout_ms, perms, target).await? {
         Outcome::Ok(data) => {
             println!("{data}");
             Ok(())
