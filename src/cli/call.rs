@@ -6,8 +6,9 @@
 //! prints the provider's `data_json`.
 //!
 //! Auth: with `jwt_secret` in the config the CLI acts as the operator who
-//! owns that secret. It registers as `vyn-cli-<pid>` (unique, so parallel
-//! calls do not collide), mints a token whose `sub` is that id and derives
+//! owns that secret. It registers as `vyn-cli-<pid>` (`vyn-cli-<pid>-<n>`
+//! for further calls from the same process, e.g. `vyn status` health
+//! checks, so parallel calls do not collide), mints a token whose `sub` is that id and derives
 //! the per-plugin frame-MAC key, exactly as `vyn token mint` /
 //! `vyn token plugin-secret` would. The token carries only the permission
 //! the action's provider declares for it in `plugin.json` (plus any
@@ -94,7 +95,12 @@ pub async fn call(
     permissions: Vec<String>,
     target: Option<&str>,
 ) -> anyhow::Result<Outcome> {
-    let client_id = format!("vyn-cli-{}", std::process::id());
+    static CALLS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+    let n = CALLS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let client_id = match n {
+        0 => format!("vyn-cli-{}", std::process::id()),
+        n => format!("vyn-cli-{}-{n}", std::process::id()),
+    };
     let socket = cfg.socket_path.as_str();
     let (mut client, token) = match &cfg.jwt_secret {
         Some(master) => {
