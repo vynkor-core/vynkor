@@ -1,3 +1,4 @@
+pub mod call;
 pub mod complete;
 pub mod device;
 pub mod devices;
@@ -194,6 +195,24 @@ pub enum Commands {
     /// actions, sandbox support. Works with the kernel stopped; exits 1 on
     /// any problem.
     Doctor {
+        #[arg(short, long, default_value_t = default_config_path())]
+        config: String,
+    },
+    /// Call a plugin action through the running kernel and print its result
+    /// (`data_json`). Params: inline JSON, `@file`, or `-` for stdin.
+    /// Exits 1 when the action fails.
+    Call {
+        /// Action name, e.g. `notes_list`.
+        action: String,
+        /// JSON params (default `{}`), `@path` or `-`.
+        params: Option<String>,
+        /// How long the kernel waits for the provider, in ms.
+        #[arg(short, long, default_value_t = crate::cli::call::DEFAULT_TIMEOUT_MS)]
+        timeout_ms: u32,
+        /// Extra permission for the call (repeatable), e.g. `network`. The
+        /// one the provider declares for the action is added automatically.
+        #[arg(long = "permission")]
+        permissions: Vec<String>,
         #[arg(short, long, default_value_t = default_config_path())]
         config: String,
     },
