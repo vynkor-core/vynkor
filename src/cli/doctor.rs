@@ -129,6 +129,79 @@ pub fn action_collisions(manifests: &[(String, Value)]) -> BTreeMap<String, Vec<
     by_action
 }
 
+/// FND-01: `providers:` / `action_providers:` must name a known interface and
+/// a configured plugin that declares what it is chosen for.
+pub fn provider_findings(
+    cfg: &Config,
+    manifests: &[(String, Value)],
+    unknown: &[String],
+) -> Vec<Finding> {
+    let mut out = Vec::new();
+    for iface in unknown {
+        out.push(f(
+            Level::Fail,
+            "config",
+            format!("providers: names unknown interface {iface}"),
+        ));
+    }
+    let declares = |plugin: &str, action: &str| {
+        manifests.iter().any(|(id, m)| {
+            id == plugin
+                && m["actions"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .any(|a| a.as_str().or_else(|| a["name"].as_str()) == Some(action))
+        })
+    };
+    let configured = |plugin: &str| cfg.plugins.iter().any(|p| p.id == plugin);
+    let mut chosen: Vec<(String, String, Vec<String>)> = Vec::new();
+    for (iface, plugin) in &cfg.providers {
+        let actions: Vec<String> = vynkor_wire::interfaces::catalog()
+            .iter()
+            .filter(|i| &i.name == iface)
+            .flat_map(|i| i.actions.clone())
+            .collect();
+        if !actions.is_empty() {
+            chosen.push((format!("providers: {iface}"), plugin.clone(), actions));
+        }
+    }
+    for (action, plugin) in &cfg.action_providers {
+        chosen.push((
+            format!("action_providers: {action}"),
+            plugin.clone(),
+            vec![action.clone()],
+        ));
+    }
+    chosen.sort();
+    for (what, plugin, actions) in chosen {
+        if !configured(&plugin) {
+            out.push(f(
+                Level::Fail,
+                "config",
+                format!("{what} → {plugin}, but {plugin} is not configured: those actions fail"),
+            ));
+            continue;
+        }
+        let missing: Vec<&str> = actions
+            .iter()
+            .map(String::as_str)
+            .filter(|a| !declares(&plugin, a))
+            .collect();
+        if !missing.is_empty() {
+            out.push(f(
+                Level::Fail,
+                "config",
+                format!(
+                    "{what} → {plugin}, but {plugin} does not declare {}",
+                    missing.join(", ")
+                ),
+            ));
+        }
+    }
+    out
+}
+
 /// Declared dependencies that are not configured. `requires` (hard): the
 /// loader refuses the dependent plugin, so that is a failure. `uses`
 /// (optional): the plugin runs with a feature off, so that is a warning.
@@ -232,12 +305,24 @@ pub fn check_config(cfg: &Config) -> Vec<Finding> {
         }
     }
     out.extend(dependency_findings(&manifests));
+    let (prefs, unknown) = crate::utils::config::action_preferences(cfg);
+    out.extend(provider_findings(cfg, &manifests, &unknown));
     for (action, ids) in action_collisions(&manifests) {
+        if prefs.get(&action).is_some_and(|p| ids.contains(p)) {
+            continue; // the operator chose; provider_findings checked the choice
+        }
+        let hint = match vynkor_wire::interfaces::interfaces_of(&action).next() {
+            Some(iface) => format!("add `providers: {{{iface}: {}}}` to the config", ids[0]),
+            None => format!(
+                "add `action_providers: {{{action}: {}}}` to the config",
+                ids[0]
+            ),
+        };
         out.push(f(
             Level::Fail,
             "config",
             format!(
-                "action {action} is declared by {}: the kernel routes it to nobody (run only one of them)",
+                "action {action} is declared by {}: the kernel routes it to nobody; {hint} (or run only one of them)",
                 ids.join(" and ")
             ),
         ));
@@ -422,5 +507,58 @@ mod tests {
             && x.subject == "rss"
             && x.message.contains("network")
             && !x.message.contains("database")));
+    }
+    #[test]
+    fn providers_resolve_collisions_and_are_checked() {
+        let dir = tempfile::tempdir().unwrap();
+        let mk = |id: &str, actions: serde_json::Value| -> PluginDef {
+            let d = dir.path().join(id);
+            std::fs::create_dir_all(&d).unwrap();
+            std::fs::write(
+                d.join("plugin.json"),
+                json!({"plugin_id": id, "version": "0.1.0", "binary": id, "permissions": [],
+                       "kernel_compatibility_range": {"min": "0.0.1", "max": "*"},
+                       "actions": actions})
+                .to_string(),
+            )
+            .unwrap();
+            def(id, d.join(id).to_str().unwrap())
+        };
+        let stt = json!([
+            "stt_listen_start",
+            "stt_listen_stop",
+            "stt_models",
+            "stt_transcribe"
+        ]);
+        let mut cfg = Config {
+            plugins: vec![mk("stt", stt.clone()), mk("speech", stt)],
+            ..Default::default()
+        };
+        let fails = |cfg: &Config| -> Vec<String> {
+            check_config(cfg)
+                .into_iter()
+                .filter(|x| x.level == Level::Fail && x.subject == "config")
+                .map(|x| x.message)
+                .collect()
+        };
+        let f0 = fails(&cfg);
+        assert_eq!(f0.len(), 4, "{f0:?}");
+        assert!(f0[0].contains("providers: {stt:"), "{f0:?}");
+
+        cfg.providers.insert("stt".into(), "speech".into());
+        assert!(fails(&cfg).is_empty(), "{:?}", fails(&cfg));
+
+        cfg.providers.insert("stt".into(), "ghost".into());
+        let f2 = fails(&cfg);
+        assert!(
+            f2.iter().any(|m| m.contains("ghost is not configured")),
+            "{f2:?}"
+        );
+
+        cfg.providers.clear();
+        cfg.providers.insert("nope".into(), "speech".into());
+        assert!(fails(&cfg)
+            .iter()
+            .any(|m| m.contains("unknown interface nope")));
     }
 }

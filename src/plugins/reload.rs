@@ -123,6 +123,12 @@ impl Reloader {
             .as_deref()
             .ok_or_else(|| anyhow::anyhow!("no config file to reload plugins from"))?;
         let cfg = crate::utils::config::load_config(path)?;
+        // FND-01: provider choices can change with the plugin set
+        let (prefs, unknown) = crate::utils::config::action_preferences(&cfg);
+        for iface in unknown {
+            warn!(interface = %iface, "providers: names an unknown interface; ignored");
+        }
+        self.manager.registry().set_action_preferences(prefs);
         Ok(self.apply(cfg.plugins).await)
     }
 

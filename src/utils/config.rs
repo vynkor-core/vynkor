@@ -247,6 +247,16 @@ pub struct Config {
     /// Exceeding the limit sends ERR_RATE_LIMITED without disconnecting the plugin.
     #[serde(default)]
     pub ipc_rate_limit_rps: Option<u32>,
+    /// FND-01: which plugin serves an interface when several implement it,
+    /// e.g. `stt: speech`. Interface names come from vynkor-wire's catalog
+    /// (`vynkor_wire::interfaces`); every action of the interface routes to
+    /// that plugin, or fails with a clear reason when it is not running.
+    #[serde(default)]
+    pub providers: std::collections::HashMap<String, String>,
+    /// FND-01: per-action override, wins over `providers:`
+    /// (`tts_speak_stream: tts`).
+    #[serde(default)]
+    pub action_providers: std::collections::HashMap<String, String>,
     /// R6-03: per-(caller, provider) action rate limit — requests/second one calling
     /// plugin may send through one action provider. None = unlimited. Exceeding sends
     /// ActionResponse{status: ACTION_QUOTA_EXCEEDED} without forwarding to the provider.
@@ -518,6 +528,8 @@ impl Default for Config {
             api_rate_limit_rps: None,
             api_rate_limit_burst: None,
             ipc_rate_limit_rps: None,
+            providers: std::collections::HashMap::new(),
+            action_providers: std::collections::HashMap::new(),
             action_caller_rate_limit_rps: None,
             action_caller_max_concurrent: None,
             session_idle_timeout_secs: None,
@@ -551,6 +563,38 @@ impl Default for Config {
             config_file: None,
         }
     }
+}
+
+/// FND-01: action name → the plugin that must serve it, from `providers:`
+/// (every action of each named interface) and `action_providers:` (which
+/// wins). Interfaces missing from the catalog are returned in the error list
+/// so callers can warn; they add no preference.
+pub fn action_preferences(
+    cfg: &Config,
+) -> (std::collections::HashMap<String, String>, Vec<String>) {
+    let mut prefs = std::collections::HashMap::new();
+    let mut unknown = Vec::new();
+    let mut ifaces: Vec<(&String, &String)> = cfg.providers.iter().collect();
+    ifaces.sort();
+    for (iface, plugin) in ifaces {
+        let defs: Vec<_> = vynkor_wire::interfaces::catalog()
+            .iter()
+            .filter(|i| &i.name == iface)
+            .collect();
+        if defs.is_empty() {
+            unknown.push(iface.clone());
+            continue;
+        }
+        for def in defs {
+            for action in &def.actions {
+                prefs.insert(action.clone(), plugin.clone());
+            }
+        }
+    }
+    for (action, plugin) in &cfg.action_providers {
+        prefs.insert(action.clone(), plugin.clone());
+    }
+    (prefs, unknown)
 }
 
 pub fn load_config(path: &str) -> anyhow::Result<Config> {

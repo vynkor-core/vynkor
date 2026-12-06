@@ -130,6 +130,10 @@ pub struct PluginRegistry {
     /// lazy plugin id → last call routed to it or answered by it; the idle
     /// sweeper reads it. Only ids with a dormant record are tracked
     last_used: DashMap<String, Instant>,
+    /// FND-01: action name → the plugin the operator chose to serve it
+    /// (`providers:` / `action_providers:` in the config). Replaced as a
+    /// whole on load and on reload.
+    action_preferences: std::sync::RwLock<HashMap<String, String>>,
 }
 
 impl PluginRegistry {
@@ -147,6 +151,7 @@ impl PluginRegistry {
             dormant_actions: DashMap::new(),
             lazy_gates: DashMap::new(),
             last_used: DashMap::new(),
+            action_preferences: std::sync::RwLock::new(HashMap::new()),
         }
     }
 
@@ -587,6 +592,60 @@ impl PluginRegistry {
         }
     }
 
+    /// FND-01: install the operator's action → plugin choices.
+    pub fn set_action_preferences(&self, prefs: HashMap<String, String>) {
+        *self
+            .action_preferences
+            .write()
+            .unwrap_or_else(|e| e.into_inner()) = prefs;
+    }
+
+    /// FND-01: the plugin the operator chose for `action`, if any.
+    pub fn preferred_provider(&self, action: &str) -> Option<String> {
+        self.action_preferences
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(action)
+            .cloned()
+    }
+
+    /// FND-01: routing with an explicit or configured provider. `target`
+    /// (the caller's `target_plugin`) wins, then the config preference; with
+    /// neither this is [`Self::find_action_provider`]. A chosen provider is
+    /// used only if it declares the action — live (`Found`) or lazy
+    /// (`Dormant`); otherwise `NotFound`, never a fallback to another
+    /// declarer.
+    pub fn find_action_provider_for(&self, action: &str, target: Option<&str>) -> ActionLookup {
+        let chosen = match target.filter(|t| !t.is_empty()) {
+            Some(t) => t.to_string(),
+            None => match self.preferred_provider(action) {
+                Some(p) => p,
+                None => return self.find_action_provider(action),
+            },
+        };
+        let live_declares = self
+            .action_index
+            .get(action)
+            .is_some_and(|id| *id == chosen)
+            || self
+                .ambiguous_actions
+                .get(action)
+                .is_some_and(|ids| ids.contains(&chosen));
+        if live_declares {
+            if let Some(entry) = self.get(&chosen) {
+                return ActionLookup::Found(entry);
+            }
+        }
+        if self
+            .dormant_actions
+            .get(action)
+            .is_some_and(|ids| ids.contains(&chosen))
+        {
+            return ActionLookup::Dormant(chosen);
+        }
+        ActionLookup::NotFound
+    }
+
     /// record a lazy plugin and index its actions as dormant. Re-registering
     /// the same id replaces the old record (config reload).
     pub fn register_dormant(&self, d: DormantPlugin) {
@@ -733,11 +792,21 @@ impl PluginRegistry {
                 let existing = occ.remove();
                 // at registration, not only per call: otherwise the operator
                 // learns about the collision only when something calls it
-                warn!(
-                    action,
-                    providers = ?[&existing, plugin_id],
-                    "action declared by multiple providers; calls to it will be refused"
-                );
+                match self.preferred_provider(action) {
+                    // FND-01: the operator already chose; nothing to warn about
+                    Some(chosen) => tracing::info!(
+                        action,
+                        providers = ?[&existing, plugin_id],
+                        chosen = %chosen,
+                        "action declared by multiple providers; routed by providers: config"
+                    ),
+                    None => warn!(
+                        action,
+                        providers = ?[&existing, plugin_id],
+                        "action declared by multiple providers; calls to it will be refused \
+                         (choose one with providers: or action_providers: in the config)"
+                    ),
+                }
                 self.ambiguous_actions
                     .insert(action.to_string(), vec![existing, plugin_id.to_string()]);
             }

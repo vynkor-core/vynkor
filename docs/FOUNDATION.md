@@ -10,7 +10,7 @@ release cycle; FND-04/05 stop the same bugs from coming back.
 
 | ID | Task | Repos | Size | Status |
 |----|------|-------|------|--------|
-| FND-01 | Interfaces and explicit providers instead of a flat action namespace | wire, kernel, sdk×3, plugins | L | design below |
+| FND-01 | Interfaces and explicit providers instead of a flat action namespace | wire, kernel, sdk×3, plugins | L | wire 0.0.6, sdk-python/cpp merged; sdk 0.0.8 + kernel routing in review; plugins `implements` next |
 | FND-02 | Dependency contract: hard vs optional, checked in CI | plugins, kernel | M | checker, `uses`, fixes: plugins PR; doctor: this PR |
 | FND-03 | `vyn call`: invoke plugin actions from the kernel CLI | kernel | S | `vyn call` done; retiring `vyn-act` follows the next kernel release |
 | FND-04 | Behavioural conformance kit for every SDK | wire, sdk×3 | M | todo |
@@ -75,12 +75,12 @@ Three additive pieces; nothing existing changes meaning.
    providers:
      stt: speech          # interface → plugin id
      tts: speech
-   actions:               # rare per-action override, wins over providers:
+   action_providers:      # rare per-action override, wins over providers:
      tts_speak_stream: tts
    ```
-   Routing order in `find_action_provider`: explicit `actions:` entry →
-   `providers:` entry for an interface that contains the action → today's
-   rule (single declarer, else ambiguous). A configured provider that is not
+   Routing order (`find_action_provider_for`): the caller's
+   `target_plugin` → `action_providers:` → `providers:` → today's rule
+   (single declarer, else ambiguous). A configured provider that is not
    running is `ACTION_NOT_FOUND` with that reason — never a fallback to the
    other declarer.
 

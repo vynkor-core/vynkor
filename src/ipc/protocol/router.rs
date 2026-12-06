@@ -32,9 +32,9 @@ use tracing::{debug, info, warn};
 
 use super::helpers::{
     abort_stream, action_status_message, ambiguous_action_reason, check_protocol_version,
-    envelope_message_id, is_throttle_exempt, notify_forced_termination, offline_device_reason,
-    send_envelope, send_error, send_register_reject, try_send_envelope, DeviceCaller,
-    ProtocolCheck, ACTION_CORRELATION_SEQ, EVENT_PUBLISH_SEQ,
+    chosen_provider_reason, envelope_message_id, is_throttle_exempt, notify_forced_termination,
+    offline_device_reason, send_envelope, send_error, send_register_reject, try_send_envelope,
+    DeviceCaller, ProtocolCheck, ACTION_CORRELATION_SEQ, EVENT_PUBLISH_SEQ,
 };
 use crate::ipc::connection::out_frame;
 use crate::ipc::framing::target_as_str;
@@ -867,7 +867,11 @@ impl MessageRouter {
                 // applies to them as-is
                 // lazy: while a wake is draining, calls for a live lazy plugin
                 // go via the waker so they stay behind the queued ones
-                let lookup = match registry.find_action_provider(&req.action) {
+                // FND-01: the caller's target_plugin, then the operator's
+                // providers:/action_providers: choice, then the single declarer
+                let lookup = match registry
+                    .find_action_provider_for(&req.action, Some(&req.target_plugin))
+                {
                     ActionLookup::Found(p)
                         if !registry.lazy_gate_passes(
                             &p.plugin_id,
@@ -1015,6 +1019,10 @@ impl MessageRouter {
                                 // only ever lands under its own `<device>.`
                                 // prefix (DeviceCaller)
                                 caller_plugin_id: caller_id.clone(),
+
+                                // the provider was chosen above; the field is
+                                // informational for it
+                                target_plugin: req.target_plugin.clone(),
                             })),
                             ..Default::default()
                         };
@@ -1029,6 +1037,13 @@ impl MessageRouter {
                     let error = match status {
                         ActionStatus::ActionNotFound => {
                             offline_device_reason(registry, &req.action)
+                                .or_else(|| {
+                                    chosen_provider_reason(
+                                        registry,
+                                        &req.action,
+                                        &req.target_plugin,
+                                    )
+                                })
                                 .or_else(|| ambiguous_action_reason(registry, &req.action))
                         }
                         ActionStatus::ActionPermissionDeny if caller_denied => {
@@ -1392,6 +1407,8 @@ impl MessageRouter {
                 timeout_ms: req.timeout_ms,
                 streaming: req.streaming,
                 caller_plugin_id: sender_id.to_string(),
+                // the host routes by its own config and the caller's choice
+                target_plugin: req.target_plugin.clone(),
             })),
             ..Default::default()
         };
