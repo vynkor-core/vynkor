@@ -4,7 +4,7 @@
 
 > A tiny Rust daemon that turns a laptop into a private cloud. Plugins — AI, storage, automations — run as isolated processes and talk through Vynkor. Your phone becomes a remote device. No vendor, no cloud account.
 
-[![Kernel 0.1.7](https://img.shields.io/badge/kernel-0.1.7-blue)](https://github.com/vynkor-core/vynkor/blob/main/ROADMAP.md) [![Proto v1.9](https://img.shields.io/badge/proto-v1.9-green)](https://github.com/vynkor-core/vynkor-wire/blob/main/proto/vynkor_protocol.proto) [![License MIT/Apache](https://img.shields.io/badge/license-MIT%2FApache--2.0-orange)](https://github.com/vynkor-core/vynkor/blob/main/LICENSE-MIT) [![Rust 1.85+](https://img.shields.io/badge/rust-1.85%2B-red)](https://github.com/vynkor-core/vynkor/blob/main/Cargo.toml)
+[![Kernel 0.1.8](https://img.shields.io/badge/kernel-0.1.8-blue)](https://github.com/vynkor-core/vynkor/blob/main/ROADMAP.md) [![Proto v1.9](https://img.shields.io/badge/proto-v1.9-green)](https://github.com/vynkor-core/vynkor-wire/blob/main/proto/vynkor_protocol.proto) [![License MIT/Apache](https://img.shields.io/badge/license-MIT%2FApache--2.0-orange)](https://github.com/vynkor-core/vynkor/blob/main/LICENSE-MIT) [![Rust 1.85+](https://img.shields.io/badge/rust-1.85%2B-red)](https://github.com/vynkor-core/vynkor/blob/main/Cargo.toml)
 
 ---
 
@@ -56,7 +56,7 @@ All repos live in `vynkor-core`. The wire protocol in [`vynkor-wire`](https://gi
 
 ---
 
-## What you can do today — `0.1.7`
+## What you can do today — `0.1.8`
 
 - **Run plugins in isolation.** Supervised, auto-restart, resource limits (`512 MiB` / `1024` pids, cgroup `pids.max` + PID-namespace per plugin on Linux). One crash never takes the host down.
 - **Run two plugins that do the same job.** When several plugins implement an interface (`speech` and `stt` both serve `stt_*`), pick one with `providers: {stt: speech}`; a caller can also address one directly (`target_plugin`, `vyn call --target`). `vyn doctor` flags unresolved overlaps and missing `requires` before you start.
@@ -88,7 +88,7 @@ x86_64/aarch64) from GitHub Releases, verifies them against the release's
 `SHA256SUMS`, installs into `~/.local/bin` and writes
 `~/.config/vyn/config.yaml` with a random `jwt_secret` (an existing config is
 never overwritten). No sudo; re-run it to update. `--help` lists the options
-(`--version v0.1.7`, `--no-vynm`, `--port`, `--dry-run`). Release archives also
+(`--version v0.1.8`, `--no-vynm`, `--port`, `--dry-run`). Release archives also
 carry a build-provenance attestation: `gh attestation verify <archive> -R vynkor-core/vynkor`.
 
 ### Build from source
