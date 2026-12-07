@@ -14,10 +14,10 @@ release cycle; FND-04/05 stop the same bugs from coming back.
 | FND-02 | Dependency contract: hard vs optional, checked in CI | plugins, kernel | M | checker + `uses` in CI, doctor in 0.1.6; `uses` names interfaces (`tts@1`): this PR; runtime warning todo |
 | FND-03 | `vyn call`: invoke plugin actions from the kernel CLI | kernel | S | done: `vyn call` in 0.1.6; `vyn-act` removed, test scripts use `vyn call` |
 | FND-04 | Behavioural conformance kit for every SDK | wire, sdk×3 | M | todo |
-| FND-05 | One install path for plugins; `vynm` drop-in bugs | manager, kernel | M | `.disabled` bug fixed in vynm 0.1.1; `install --dev` / `adopt` todo |
+| FND-05 | One install path for plugins; `vynm` drop-in bugs | manager, kernel | M | `.disabled` fix in vynm 0.1.1; `vynm adopt` (dev installs): vynkor-manager#65; doctor flags hand-placed plugins: this PR; `install --dev` todo |
 | FND-06 | Release pipeline and signing-key custody | plugins | M | todo |
 | FND-07 | Plugin data schema versions and migrations | plugins, manager | M | todo |
-| FND-08 | `<slug>_status` convention and health in `vyn status` | plugins, kernel | M | kernel: HEALTH column in `vyn status` (this PR); plugins: status action in the 23 without one, todo |
+| FND-08 | `<slug>_status` convention and health in `vyn status` | plugins, kernel | M | kernel HEALTH column in 0.1.7; every plugin has `<slug>_status` (plugins#170, CI-enforced) |
 | FND-09 | Config strictness: report unknown keys | kernel | S | todo |
 | FND-10 | Cross-kernel event subscriptions over the bridge | kernel | L | todo |
 | FND-11 | Post-release store smoke test | plugins | S | todo |
