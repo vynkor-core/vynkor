@@ -285,6 +285,68 @@ pub fn dependency_findings(manifests: &[(String, Value)]) -> Vec<Finding> {
     out
 }
 
+/// vynm's ledger (`installed.json`), resolved the way vynm does:
+/// `$VYNM_STATE_DIR`, else `$XDG_DATA_HOME/vyn`, else `~/.local/share/vyn`.
+pub fn vynm_ledger_path() -> std::path::PathBuf {
+    let dir = std::env::var_os("VYNM_STATE_DIR")
+        .map(std::path::PathBuf::from)
+        .or_else(|| std::env::var_os("XDG_DATA_HOME").map(|d| Path::new(&d).join("vyn")))
+        .or_else(|| std::env::var_os("HOME").map(|h| Path::new(&h).join(".local/share/vyn")))
+        .unwrap_or_default();
+    dir.join("installed.json")
+}
+
+/// vynm's plugin dir: `$VYNM_PLUGIN_DIR`, else `~/.local/lib/vyn/plugins`.
+pub fn vynm_plugin_dir() -> std::path::PathBuf {
+    std::env::var_os("VYNM_PLUGIN_DIR")
+        .map(std::path::PathBuf::from)
+        .or_else(|| std::env::var_os("HOME").map(|h| Path::new(&h).join(".local/lib/vyn/plugins")))
+        .unwrap_or_default()
+}
+
+/// FND-05: a configured plugin whose binary sits in vynm's plugin dir but
+/// that the ledger does not list was put there by hand: `vynm verify` and
+/// `update` cannot see it. Plugins run from elsewhere (dev builds, test
+/// kernels) and machines without a ledger are not reported.
+pub fn ledger_findings(cfg: &Config, ledger: &Path, plugin_dir: &Path) -> Vec<Finding> {
+    let Ok(raw) = std::fs::read_to_string(ledger) else {
+        return Vec::new();
+    };
+    let Ok(state) = serde_json::from_str::<Value>(&raw) else {
+        return vec![f(
+            Level::Warn,
+            "vynm",
+            format!("{} is not valid JSON", ledger.display()),
+        )];
+    };
+    let listed: std::collections::BTreeSet<&str> = state["entries"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|e| e["slug"].as_str())
+        .collect();
+    let mut out = Vec::new();
+    for def in &cfg.plugins {
+        let Ok(rel) = Path::new(&def.binary).strip_prefix(plugin_dir) else {
+            continue;
+        };
+        let Some(slug) = rel.components().next().and_then(|c| c.as_os_str().to_str()) else {
+            continue;
+        };
+        if !listed.contains(slug) {
+            out.push(f(
+                Level::Warn,
+                &def.id,
+                format!(
+                    "installed by hand in {}: vynm does not track it; `vynm adopt {slug}` lets verify/update see it",
+                    plugin_dir.join(slug).display()
+                ),
+            ));
+        }
+    }
+    out
+}
+
 /// Can this host create user namespaces (needed by `sandbox: true`)?
 /// `None` when it can't be told from /proc.
 pub fn userns_available(root: &Path) -> Option<bool> {
@@ -366,6 +428,11 @@ pub fn check_config(cfg: &Config) -> Vec<Finding> {
             ),
         ));
     }
+    out.extend(ledger_findings(
+        cfg,
+        &vynm_ledger_path(),
+        &vynm_plugin_dir(),
+    ));
     if cfg.plugins.iter().any(|p| p.sandbox) && userns_available(Path::new("/")) == Some(false) {
         out.push(f(
             Level::Fail,
@@ -547,6 +614,38 @@ mod tests {
             && x.message.contains("network")
             && !x.message.contains("database")));
     }
+    #[test]
+    fn hand_placed_plugins_outside_the_ledger_warn() {
+        let dir = tempfile::tempdir().unwrap();
+        let plugins = dir.path().join("plugins");
+        let ledger = dir.path().join("installed.json");
+        let mut cfg = Config::default();
+        for (id, bin) in [
+            ("notes", plugins.join("notes/notes")),
+            ("speech", plugins.join("speech/speech")),
+            ("dev", dir.path().join("build/dev")),
+        ] {
+            cfg.plugins.push(PluginDef {
+                id: id.into(),
+                binary: bin.display().to_string(),
+                ..Default::default()
+            });
+        }
+        assert!(
+            ledger_findings(&cfg, &ledger, &plugins).is_empty(),
+            "no ledger, no report"
+        );
+        std::fs::write(
+            &ledger,
+            r#"{"schema_version":3,"entries":[{"slug":"notes"}]}"#,
+        )
+        .unwrap();
+        let out = ledger_findings(&cfg, &ledger, &plugins);
+        assert_eq!(out.len(), 1, "{out:?}");
+        assert_eq!(out[0].subject, "speech");
+        assert!(out[0].message.contains("vynm adopt speech"));
+    }
+
     #[test]
     fn uses_interface_is_satisfied_by_any_implementation() {
         let ms = vec![
