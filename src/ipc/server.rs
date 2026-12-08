@@ -12,10 +12,63 @@ use tokio::net::UnixListener;
 use tokio::task::JoinHandle;
 use tracing::{info, warn};
 
-// umask is process-global; serialize bind across threads to prevent
-// racing with concurrent tempdir() calls in parallel tests.
-#[cfg(unix)]
+// Only used when the staged path would not fit in sun_path (see bind_private).
 static BIND_LOCK: Mutex<()> = Mutex::new(());
+static STAGE_SEQ: AtomicU64 = AtomicU64::new(0);
+
+/// Longest socket path `bind(2)` accepts (sun_path minus the NUL).
+const SUN_PATH_MAX: usize = 107;
+
+/// Bind `socket_path` so that no one but us can ever connect to it before it
+/// is 0o600 — without touching the process-wide umask (VULN-017).
+///
+/// The socket is bound inside a fresh 0o700 directory next to the target,
+/// chmod'ed there, then renamed into place (rename is atomic on one
+/// filesystem). Changing umask instead would leak 0o177 to every other thread
+/// creating files at that moment (directories without their x bit, files
+/// unreadable by group), which is what made parallel tests flaky.
+fn bind_private(socket_path: &Path) -> Result<UnixListener, VynkorError> {
+    let parent = match socket_path.parent() {
+        Some(p) if !p.as_os_str().is_empty() => p.to_path_buf(),
+        _ => std::path::PathBuf::from("."),
+    };
+    let stage_dir = parent.join(format!(
+        ".vyn-bind-{}-{}",
+        std::process::id(),
+        STAGE_SEQ.fetch_add(1, Ordering::Relaxed)
+    ));
+    let staged = stage_dir.join("s");
+    if staged.as_os_str().len() > SUN_PATH_MAX {
+        return bind_with_umask(socket_path);
+    }
+
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        fs::DirBuilder::new()
+            .mode(0o700)
+            .create(&stage_dir)
+            .map_err(VynkorError::Io)?;
+    }
+    let result = (|| {
+        let listener = UnixListener::bind(&staged)?;
+        fs::set_permissions(&staged, fs::Permissions::from_mode(0o600))?;
+        fs::rename(&staged, socket_path)?;
+        Ok::<_, std::io::Error>(listener)
+    })();
+    let _ = fs::remove_file(&staged);
+    let _ = fs::remove_dir(&stage_dir);
+    result.map_err(VynkorError::Io)
+}
+
+/// Fallback for socket paths so long that the staging directory would not
+/// fit: restrictive umask around bind, serialized against other binds.
+fn bind_with_umask(socket_path: &Path) -> Result<UnixListener, VynkorError> {
+    let _guard = BIND_LOCK.lock().unwrap_or_else(recover_poison);
+    let old_umask = nix::sys::stat::umask(nix::sys::stat::Mode::from_bits_truncate(0o177));
+    let r = UnixListener::bind(socket_path);
+    nix::sys::stat::umask(old_umask);
+    Ok(r?)
+}
 
 use metrics::counter;
 
@@ -46,24 +99,9 @@ impl UdsServer {
             Err(_) => {}
         }
 
-        // Set restrictive umask before bind so the socket is created with 0o600
-        // permissions atomically, closing the TOCTOU window between bind() and
-        // a separate chmod() call (VULN-017). The explicit set_permissions() call
-        // below is kept as defence-in-depth.
-        // BIND_LOCK serializes the umask window so parallel threads don't see
-        // the changed umask while creating their own files.
-        #[cfg(unix)]
-        let bind_result = {
-            let _guard = BIND_LOCK.lock().unwrap_or_else(recover_poison);
-            let old_umask = nix::sys::stat::umask(nix::sys::stat::Mode::from_bits_truncate(0o177));
-            let r = UnixListener::bind(socket_path);
-            nix::sys::stat::umask(old_umask);
-            r
-        };
-        #[cfg(not(unix))]
-        let bind_result = UnixListener::bind(socket_path);
-
-        let listener = bind_result?;
+        // Socket is 0o600 before it becomes reachable at socket_path; the
+        // explicit set_permissions() below is kept as defence-in-depth.
+        let listener = bind_private(socket_path)?;
         fs::set_permissions(socket_path, fs::Permissions::from_mode(0o600))
             .map_err(VynkorError::Io)?;
         info!(
@@ -121,6 +159,42 @@ impl UdsServer {
 
 #[cfg(test)]
 mod tests {
+    use super::bind_private;
+    use std::os::unix::fs::PermissionsExt;
+
+    #[tokio::test]
+    async fn bind_private_is_0600_leaves_no_stage_dir_and_keeps_umask() {
+        let dir = tempfile::tempdir().unwrap();
+        let sock = dir.path().join("k.sock");
+        let before = nix::sys::stat::umask(nix::sys::stat::Mode::from_bits_truncate(0o022));
+        nix::sys::stat::umask(before);
+
+        let _listener = bind_private(&sock).unwrap();
+
+        let mode = std::fs::metadata(&sock).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o600);
+        let after = nix::sys::stat::umask(before);
+        assert_eq!(after, before, "umask must not change");
+        let leftovers: Vec<_> = std::fs::read_dir(dir.path())
+            .unwrap()
+            .map(|e| e.unwrap().file_name())
+            .collect();
+        assert_eq!(leftovers, vec![std::ffi::OsString::from("k.sock")]);
+        std::os::unix::net::UnixStream::connect(&sock).expect("socket reachable at final path");
+    }
+
+    #[tokio::test]
+    async fn bind_private_falls_back_for_long_paths() {
+        let dir = tempfile::tempdir().unwrap();
+        let base = dir.path().to_string_lossy().len();
+        // final path fits in sun_path, the staged one would not
+        let name = "x".repeat(super::SUN_PATH_MAX - base - 1);
+        let sock = dir.path().join(name);
+        let _listener = bind_private(&sock).unwrap();
+        let mode = std::fs::metadata(&sock).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o600);
+    }
+
     use super::*;
     use tokio::io::AsyncReadExt;
     use tokio::net::UnixStream;
