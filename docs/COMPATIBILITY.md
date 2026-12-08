@@ -37,7 +37,8 @@ whenever `PROTOCOL_VERSION` (vynkor-wire), `MIN_SUPPORTED_PROTOCOL_VERSION`
 | `vyn` 0.1.8 (tag `v0.1.8`) | 0.0.6 | 1.9 | 1.5 – 1.9, newer 1.x minors, empty |
 | `vyn` 0.1.9 (tag `v0.1.9`) | 0.0.6 | 1.9 | 1.5 – 1.9, newer 1.x minors, empty |
 | `vyn` 0.1.10 (tag `v0.1.10`) | 0.0.6 | 1.9 | 1.5 – 1.9, newer 1.x minors, empty |
-| `vyn` 0.1.11 (tag `v0.1.11`), `develop` | 0.0.6 | 1.9 | 1.5 – 1.9, newer 1.x minors, empty |
+| `vyn` 0.1.11 (tag `v0.1.11`) | 0.0.6 | 1.9 | 1.5 – 1.9, newer 1.x minors, empty |
+| `vyn` 0.1.12 (tag `v0.1.12`), `develop` | 0.0.8 | 1.10 | 1.5 – 1.10, newer 1.x minors, empty |
 
 vynkor-wire 0.0.5 (published 2026-12-01) carries protocol 1.8 —
 permissions 20–24 (wifi, bluetooth, input, camera, hotkey) — and moves the
@@ -53,13 +54,21 @@ vynkor-wire 0.0.6 (published 2026-12-06) carries protocol 1.9 —
 kernels ignore the field and keep refusing shared actions. vynkor-sdk 0.0.8
 (wire 0.0.6) adds `send_action_to`.
 
+vynkor-wire 0.0.8 (published 2026-12-08) carries protocol 1.10 —
+`Event.cursor` and `Subscribe.since` for cross-kernel event streams
+(FND-10). Kernel 0.1.12 serves streams and mirrors a client kernel's
+`plugin.*` subscriptions over the bridge; both sides of a bridge need
+0.1.12 for replay after reconnect (an older host still delivers live
+events, without replay). Plugins never set or see either field.
+vynkor-sdk 0.0.9 is built on wire 0.0.8, with no API change.
+
 ## SDKs
 
 | SDK | Released | Wire / proto | Sends `protocol_version` | Golden frames in CI |
 |---|---|---|---|---|
-| Rust `vynkor-sdk` | 0.0.8 (crates.io) | vynkor-wire 0.0.6 → 1.9 | yes (0.0.6; 0.0.5 sends it empty) | via vynkor-wire |
-| C++ `vynkor-sdk-cpp` | 0.0.1 (tag; build from source) | vendored proto 1.9 on `main` (#18) | from `main` after 0.0.1 (#12) | yes (#11) |
-| Python `vynkor-sdk-python` | 0.0.4 (`pyproject.toml`; install from git) | vendored proto 1.9 on `main` (#18) | from `main` after 0.0.3 (#14) | yes (#13) |
+| Rust `vynkor-sdk` | 0.0.9 (crates.io) | vynkor-wire 0.0.8 → 1.10 | yes (0.0.6; 0.0.5 sends it empty) | via vynkor-wire |
+| C++ `vynkor-sdk-cpp` | 0.0.1 (tag; build from source) | vendored proto 1.10 on `main` (#21) | from `main` after 0.0.1 (#12) | yes (#11) |
+| Python `vynkor-sdk-python` | 0.0.4 (`pyproject.toml`; install from git) | vendored proto 1.10 on `main` (#20) | from `main` after 0.0.3 (#14) | yes (#13) |
 | Android client (Rust core) | not released | vynkor-wire → 1.7 | yes | — |
 
 The three SDKs expose the same client surface (UDS and WebSocket transport,
