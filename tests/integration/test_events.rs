@@ -34,6 +34,7 @@ async fn subscribed_plugin_receives_event_via_event_bus() {
                 event_type: "alarm.fired".to_string(),
                 payload_json: b"{}".to_vec(),
                 retry_count: 0,
+                ..Default::default()
             },
             &registry,
         )
@@ -521,6 +522,7 @@ async fn pattern_subscription_receives_matching_events() {
                     event_type: t.to_string(),
                     payload_json: b"{}".to_vec(),
                     retry_count: 0,
+                    ..Default::default()
                 },
                 &registry,
             )

@@ -194,6 +194,7 @@ asyncio.run(main())
                 event_type: "large.event".to_string(),
                 payload_json: payload,
                 retry_count: 0,
+                ..Default::default()
             },
             &harness.registry,
         )

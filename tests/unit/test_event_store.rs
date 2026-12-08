@@ -21,6 +21,7 @@ fn ev(id: &str) -> Event {
         event_type: "t".to_string(),
         payload_json: b"{}".to_vec(),
         retry_count: 0,
+        ..Default::default()
     }
 }
 
@@ -176,4 +177,124 @@ async fn async_persist_and_mark_delivered_round_trip() {
     assert_eq!(store.pending_older_than(0).len(), 1);
     store.mark_delivered_async("a1".to_string()).await;
     assert!(store.pending_older_than(0).is_empty());
+}
+
+// ── FND-10: seq, epoch, meta, schema migration ───────────────────────────────
+
+fn tmp_dir(tag: &str) -> std::path::PathBuf {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = std::env::temp_dir().join(format!("vynkor_store_fnd10_{tag}_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+    dir
+}
+
+#[test]
+fn events_after_returns_store_order_with_increasing_seq() {
+    let store = tmp_store("events_after");
+    for id in ["a", "b", "c"] {
+        store.persist(&ev(id));
+    }
+    let all = store.events_after(0, 10);
+    let ids: Vec<&str> = all.iter().map(|(_, e)| e.event_id.as_str()).collect();
+    assert_eq!(ids, ["a", "b", "c"]);
+    assert!(all.windows(2).all(|w| w[0].0 < w[1].0));
+    assert_eq!(store.head_seq(), all[2].0);
+    let tail = store.events_after(all[0].0, 10);
+    assert_eq!(tail.len(), 2);
+    assert_eq!(store.events_after(0, 2).len(), 2, "limit honoured");
+}
+
+#[test]
+fn persist_new_reports_duplicates() {
+    let store = tmp_store("persist_new");
+    assert_eq!(store.persist_new(&ev("dup")), Some(true));
+    assert_eq!(store.persist_new(&ev("dup")), Some(false));
+    assert_eq!(store.events_after(0, 10).len(), 1);
+}
+
+#[test]
+fn seq_never_goes_back_after_prune_empties_the_table() {
+    let store = tmp_store("seq_prune");
+    store.persist(&ev("old"));
+    let first = store.head_seq();
+    store.mark_delivered("old");
+    // retention 0: every terminal row is due
+    std::thread::sleep(std::time::Duration::from_millis(1100));
+    assert_eq!(store.prune(0), 1);
+    assert_eq!(store.oldest_seq(), None);
+    store.persist(&ev("new"));
+    let (seq, _) = store.events_after(0, 10).pop().unwrap();
+    assert!(seq > first, "AUTOINCREMENT must not reuse seq {first}");
+}
+
+#[test]
+fn epoch_and_meta_survive_reopen() {
+    let dir = tmp_dir("epoch");
+    let (epoch, head) = {
+        let s = EventStore::new(&dir).unwrap();
+        s.persist(&ev("x"));
+        s.set_meta("bridge_cursor", "abc:1");
+        s.set_meta("bridge_cursor", "abc:2");
+        (s.epoch().to_string(), s.head_seq())
+    };
+    assert_eq!(epoch.len(), 16);
+    let s = EventStore::new(&dir).unwrap();
+    assert_eq!(s.epoch(), epoch);
+    assert_eq!(s.head_seq(), head);
+    assert_eq!(s.get_meta("bridge_cursor").as_deref(), Some("abc:2"));
+    assert_eq!(s.get_meta("missing"), None);
+    // a fresh store is a different epoch
+    assert_ne!(tmp_store("epoch_other").epoch(), epoch);
+}
+
+#[test]
+fn legacy_events_db_is_migrated_in_insertion_order() {
+    let dir = tmp_dir("legacy");
+    {
+        let c = rusqlite::Connection::open(dir.join("events.db")).unwrap();
+        c.execute_batch(
+            "CREATE TABLE events (
+                event_id TEXT PRIMARY KEY, event_type TEXT NOT NULL,
+                payload_json BLOB NOT NULL, status TEXT NOT NULL DEFAULT 'pending',
+                created_at INTEGER NOT NULL, retry_count INTEGER NOT NULL DEFAULT 0);
+             CREATE INDEX events_status_created ON events(status, created_at);
+             INSERT INTO events VALUES ('z-first', 't', x'7b7d', 'pending', 5, 2);
+             INSERT INTO events VALUES ('a-second', 't', x'7b7d', 'delivered', 1, 0);",
+        )
+        .unwrap();
+    }
+    let s = EventStore::new(&dir).unwrap();
+    let rows = s.events_after(0, 10);
+    let ids: Vec<&str> = rows.iter().map(|(_, e)| e.event_id.as_str()).collect();
+    assert_eq!(ids, ["z-first", "a-second"]);
+    assert_eq!(rows[0].1.retry_count, 2);
+    // status survived: only the pending one is due for redelivery
+    let pending: Vec<String> = s
+        .pending_older_than(0)
+        .into_iter()
+        .map(|e| e.event_id)
+        .collect();
+    assert_eq!(pending, ["z-first"]);
+    drop(s);
+    let c = rusqlite::Connection::open(dir.join("events.db")).unwrap();
+    let v: i64 = c
+        .query_row("PRAGMA user_version", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(v, 1);
+}
+
+#[test]
+fn newer_schema_is_refused() {
+    let dir = tmp_dir("newer");
+    {
+        let c = rusqlite::Connection::open(dir.join("events.db")).unwrap();
+        c.execute_batch("PRAGMA user_version = 99;").unwrap();
+    }
+    let err = EventStore::new(&dir)
+        .err()
+        .expect("must refuse")
+        .to_string();
+    assert!(err.contains("newer"), "{err}");
 }

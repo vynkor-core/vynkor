@@ -10,6 +10,7 @@ mod transport;
 
 use crate::api::websocket::{frame_to_bytes, CLOSE_MAC_INVALID};
 use crate::auth::frame_mac::{compute_tag, derive_session_key, verify_tag};
+use crate::events::bus::{EventBus, EVENT_CURSOR_TYPE};
 use crate::ipc::connection::{out_frame, Outbound, SessionKeyCell};
 use crate::ipc::framing::{
     build_frame, parse_frame, serialize_header, target_as_str, target_bytes, Frame,
@@ -17,12 +18,15 @@ use crate::ipc::framing::{
 };
 use crate::ipc::messages::IncomingMessage;
 use crate::plugins::registry::{DeviceMeta, PluginRegistry};
-use crate::proto::vynkor::{envelope, Envelope, Ping, PluginManifest, PluginRegister};
+use crate::proto::vynkor::{
+    envelope, Envelope, Event, Ping, PluginManifest, PluginRegister, Subscribe, Unsubscribe,
+};
 use crate::utils::config::BridgeConfig;
 use crate::utils::errors::VynkorError;
 use crate::utils::sync::recover_poison;
 use futures_util::{SinkExt, StreamExt};
 use prost::Message;
+use std::collections::HashSet;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tokio::net::TcpStream;
@@ -252,6 +256,21 @@ pub struct Bridge {
     registry: Arc<PluginRegistry>,
     router_tx: mpsc::Sender<IncomingMessage>,
     handle: BridgeHandle,
+    // FND-10: local bus whose plugin.* subscriptions are mirrored to the
+    // host; host events arrive back through it
+    events: Option<Arc<EventBus>>,
+    // last host stream cursor applied locally (persisted in events.db meta)
+    cursor: Arc<Mutex<String>>,
+}
+
+/// events.db meta key holding the host stream cursor
+const CURSOR_META_KEY: &str = "bridge_cursor";
+
+/// Host events a client mirrors for its local subscribers: plugin-published
+/// ones only. `system.*` describes the host's own plugins and `*` would pull
+/// those in too, so neither crosses.
+fn forwardable(pattern: &str) -> bool {
+    pattern.starts_with("plugin.")
 }
 
 impl Clone for Bridge {
@@ -262,6 +281,8 @@ impl Clone for Bridge {
             registry: Arc::clone(&self.registry),
             router_tx: self.router_tx.clone(),
             handle: self.handle.clone(),
+            events: self.events.clone(),
+            cursor: Arc::clone(&self.cursor),
         }
     }
 }
@@ -289,7 +310,16 @@ impl Bridge {
             registry,
             router_tx,
             handle,
+            events: None,
+            cursor: Arc::new(Mutex::new(String::new())),
         }
+    }
+
+    /// Mirror local `plugin.*` subscriptions to the host and publish the
+    /// host's events on `bus` (FND-10).
+    pub fn with_events(mut self, bus: Arc<EventBus>) -> Self {
+        self.events = Some(bus);
+        self
     }
 
     /// One connection task for the whole device; it outlives every individual
@@ -466,11 +496,43 @@ impl Bridge {
         // host-bound frames: the local kernel addresses its peers as "client"
         // (build_outbound), but the host only accepts SDK-style frames that
         // address it as "kernel" — rewrite here, once, on the way out
-        let write_task = tokio::spawn(write_loop(ws_write, host_rx, session_key, self.keepalive()));
+        // guards: aborting the bridge task (kernel shutdown) drops run_conn
+        // mid-await, and a detached writer would keep the host connection
+        // (and its pings) alive after the kernel is gone
+        let _write_task = AbortOnDrop(tokio::spawn(write_loop(
+            ws_write,
+            host_rx,
+            session_key,
+            self.keepalive(),
+        )));
 
         // provoke a MAC'd reply at once: a wrong secret then fails here,
         // before Connected, instead of on the first real frame
         let _ = host_tx.send(out_frame(probe_frame())).await;
+
+        let sink = match &self.events {
+            Some(bus) => {
+                let empty = self.cursor.lock().unwrap_or_else(recover_poison).is_empty();
+                if empty {
+                    if let Some(saved) = bus.load_meta(CURSOR_META_KEY).await {
+                        *self.cursor.lock().unwrap_or_else(recover_poison) = saved;
+                    }
+                }
+                Some(EventSink {
+                    bus: Arc::clone(bus),
+                    registry: Arc::clone(&self.registry),
+                    cursor: Arc::clone(&self.cursor),
+                })
+            }
+            None => None,
+        };
+        let _mirror_task = self.events.as_ref().map(|bus| {
+            AbortOnDrop(tokio::spawn(mirror_subscriptions(
+                Arc::clone(bus),
+                host_tx.clone(),
+                Arc::clone(&self.cursor),
+            )))
+        });
 
         let session_cell: SessionKeyCell = Arc::new(Mutex::new(None));
         let result = read_loop(
@@ -483,12 +545,12 @@ impl Bridge {
             session_cell,
             silence_limit,
             Some((&self.handle, transport)),
+            sink.as_ref(),
         )
         .await;
 
         self.registry.unregister(&self.device_id);
         self.handle.unregister_conn(&host_tx);
-        write_task.abort();
         result
     }
 }
@@ -616,6 +678,7 @@ async fn read_loop(
     silence_limit: Duration,
     // published as Connected on the first host frame that verifies
     mut pending: Option<(&BridgeHandle, TransportKind)>,
+    events: Option<&EventSink>,
 ) -> Result<(), BridgeError> {
     // a host that stops answering without closing tcp (sleep, wifi drop)
     // never errors the socket: bound every read instead
@@ -651,6 +714,17 @@ async fn read_loop(
         // out — strip the host's tag here
         frame.flags &= !FLAG_MAC_PRESENT;
         frame.mac = None;
+        // FND-10: host events are for the local bus, not the router
+        if let Some(sink) = events {
+            if let Ok(Envelope {
+                payload: Some(envelope::Payload::Event(ev)),
+                ..
+            }) = Envelope::decode(frame.payload.as_ref())
+            {
+                sink.accept(ev).await;
+                continue;
+            }
+        }
         // kernel-generated frames go to the local kernel; device traffic is
         // addressed by the host's fully-qualified name (<device_id>.<cap>) and
         // must be stripped to the bare cap so the local router finds the plugin
@@ -671,6 +745,95 @@ async fn read_loop(
         }
     }
     Err(BridgeError::Disconnected)
+}
+
+struct AbortOnDrop(tokio::task::JoinHandle<()>);
+
+impl Drop for AbortOnDrop {
+    fn drop(&mut self) {
+        self.0.abort();
+    }
+}
+
+/// Where host events land on the client (FND-10).
+pub(crate) struct EventSink {
+    bus: Arc<EventBus>,
+    registry: Arc<PluginRegistry>,
+    cursor: Arc<Mutex<String>>,
+}
+
+impl EventSink {
+    /// Publish one host event locally, then advance the cursor: a crash in
+    /// between replays the event, and the local store drops it by id.
+    async fn accept(&self, mut ev: Event) {
+        let cursor = std::mem::take(&mut ev.cursor);
+        if ev.event_type != EVENT_CURSOR_TYPE {
+            ev.retry_count = 0;
+            self.bus.publish_remote(ev, &self.registry).await;
+        }
+        if !cursor.is_empty() {
+            *self.cursor.lock().unwrap_or_else(recover_poison) = cursor.clone();
+            self.bus.save_meta(CURSOR_META_KEY, &cursor).await;
+        }
+    }
+}
+
+/// Keep the host's stream subscription equal to the local `plugin.*`
+/// subscription set. The first Subscribe of a connection carries the saved
+/// cursor so the host replays what this kernel missed; later ones only add
+/// patterns to the running stream.
+async fn mirror_subscriptions(
+    bus: Arc<EventBus>,
+    host_tx: mpsc::Sender<Outbound>,
+    cursor: Arc<Mutex<String>>,
+) {
+    let mut generation = bus.watch_subscriptions();
+    let mut sent: HashSet<String> = HashSet::new();
+    loop {
+        generation.borrow_and_update();
+        let want: HashSet<String> = bus
+            .subscribed_patterns()
+            .into_iter()
+            .filter(|p| forwardable(p))
+            .collect();
+        let mut add: Vec<String> = want.difference(&sent).cloned().collect();
+        let mut del: Vec<String> = sent.difference(&want).cloned().collect();
+        if !add.is_empty() {
+            add.sort();
+            let since = match cursor.lock().unwrap_or_else(recover_poison).as_str() {
+                "" => "now".to_string(),
+                c => c.to_string(),
+            };
+            let env = Envelope {
+                payload: Some(envelope::Payload::Subscribe(Subscribe {
+                    event_types: add,
+                    since,
+                })),
+                ..Default::default()
+            };
+            let frame = build_frame("kernel", 0, env.encode_to_vec());
+            if host_tx.send(out_frame(frame)).await.is_err() {
+                return;
+            }
+        }
+        if !del.is_empty() {
+            del.sort();
+            let env = Envelope {
+                payload: Some(envelope::Payload::Unsubscribe(Unsubscribe {
+                    event_types: del,
+                })),
+                ..Default::default()
+            };
+            let frame = build_frame("kernel", 0, env.encode_to_vec());
+            if host_tx.send(out_frame(frame)).await.is_err() {
+                return;
+            }
+        }
+        sent = want;
+        if generation.changed().await.is_err() {
+            return;
+        }
+    }
 }
 
 /// host->client device frames carry `<device_id>.<cap>`; the local kernel
@@ -768,6 +931,15 @@ mod tests {
             strip_device_prefix(&plain_frame("client", &env), "device-1"),
             "kernel"
         );
+    }
+
+    #[test]
+    fn only_plugin_events_are_mirrored_to_the_host() {
+        assert!(forwardable("plugin.sync.sync.delta"));
+        assert!(forwardable("plugin.mqtt.*"));
+        assert!(!forwardable("*"));
+        assert!(!forwardable("system.plugin_joined"));
+        assert!(!forwardable("system.*"));
     }
 
     #[test]
@@ -911,6 +1083,7 @@ mod tests {
                     event_type: "plugin.geo.updated".to_string(),
                     payload_json: b"{}".to_vec(),
                     retry_count: 0,
+                    ..Default::default()
                 })),
                 ..Default::default()
             };

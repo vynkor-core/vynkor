@@ -48,6 +48,7 @@ fn make_event(event_type: &str) -> Event {
         event_type: event_type.to_string(),
         payload_json: b"{}".to_vec(),
         retry_count: 0,
+        ..Default::default()
     }
 }
 
@@ -262,4 +263,149 @@ async fn delivered_event_carries_trace_header() {
         "expected Event payload, got {:?}",
         env.payload
     );
+}
+
+// ── FND-10: stream subscriptions ─────────────────────────────────────────────
+
+fn store_bus(tag: &str) -> EventBus {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = std::env::temp_dir().join(format!("vynkor_bus_fnd10_{tag}_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let store = vynkor::events::store::EventStore::new(&dir).unwrap();
+    EventBus::with_store(Arc::new(store))
+}
+
+fn typed(id: &str, event_type: &str) -> Event {
+    Event {
+        event_id: id.to_string(),
+        event_type: event_type.to_string(),
+        payload_json: b"{}".to_vec(),
+        ..Default::default()
+    }
+}
+
+async fn next(rx: &mut mpsc::Receiver<vynkor::ipc::connection::Outbound>) -> Event {
+    let item = tokio::time::timeout(Duration::from_secs(2), rx.recv())
+        .await
+        .expect("stream frame timed out")
+        .expect("stream closed");
+    decode_event_from_frame(item)
+}
+
+#[tokio::test]
+async fn stream_from_now_sends_marker_then_matching_events_in_order() {
+    let bus = store_bus("from_now");
+    let registry = make_registry();
+    bus.publish(typed("before", "plugin.a.x"), &registry).await;
+
+    let (tx, mut rx) = mpsc::channel(16);
+    assert!(bus.subscribe_stream("dev", vec!["plugin.a.*".into()], "now", tx));
+    let marker = next(&mut rx).await;
+    assert_eq!(marker.event_type, vynkor::events::bus::EVENT_CURSOR_TYPE);
+    assert!(!marker.cursor.is_empty());
+
+    bus.publish(typed("skip", "plugin.b.x"), &registry).await;
+    bus.publish(typed("one", "plugin.a.x"), &registry).await;
+    bus.publish(typed("two", "plugin.a.y"), &registry).await;
+    let one = next(&mut rx).await;
+    let two = next(&mut rx).await;
+    assert_eq!(
+        (one.event_id.as_str(), two.event_id.as_str()),
+        ("one", "two")
+    );
+    assert!(!one.cursor.is_empty() && one.cursor != two.cursor);
+    // the stream subscriber is not a fan-out subscriber: no second copy
+    assert!(bus.subscribers("plugin.a.*").is_empty());
+}
+
+#[tokio::test]
+async fn stream_resumes_after_cursor_and_replays_all_for_foreign_epoch() {
+    let bus = store_bus("resume");
+    let registry = make_registry();
+    for id in ["e1", "e2", "e3"] {
+        bus.publish(typed(id, "plugin.a.x"), &registry).await;
+    }
+    let (tx, mut rx) = mpsc::channel(16);
+    bus.subscribe_stream("dev", vec!["plugin.a.x".into()], "now", tx);
+    let start = next(&mut rx).await.cursor;
+    bus.unsubscribe_all("dev");
+    assert!(!bus.has_stream("dev"));
+
+    // the cursor of e1 resumes at e2
+    let (tx, mut rx) = mpsc::channel(16);
+    let epoch = start.rsplit_once(':').unwrap().0.to_string();
+    let head: u64 = start.rsplit_once(':').unwrap().1.parse().unwrap();
+    let after_e1 = format!("{epoch}:{}", head - 2);
+    bus.subscribe_stream("dev", vec!["plugin.a.x".into()], &after_e1, tx);
+    assert_eq!(
+        next(&mut rx).await.event_type,
+        vynkor::events::bus::EVENT_CURSOR_TYPE
+    );
+    assert_eq!(next(&mut rx).await.event_id, "e2");
+    assert_eq!(next(&mut rx).await.event_id, "e3");
+    bus.unsubscribe_all("dev");
+
+    // a cursor from another store replays everything stored
+    let (tx, mut rx) = mpsc::channel(16);
+    bus.subscribe_stream("dev", vec!["plugin.a.x".into()], "deadbeef:2", tx);
+    next(&mut rx).await;
+    for id in ["e1", "e2", "e3"] {
+        assert_eq!(next(&mut rx).await.event_id, id);
+    }
+}
+
+#[tokio::test]
+async fn second_stream_subscribe_adds_patterns_and_unsubscribe_removes() {
+    let bus = store_bus("patterns");
+    let registry = make_registry();
+    let (tx, mut rx) = mpsc::channel(16);
+    bus.subscribe_stream("dev", vec!["plugin.a.x".into()], "now", tx.clone());
+    next(&mut rx).await;
+    bus.subscribe_stream("dev", vec!["plugin.b.x".into()], "ignored", tx);
+    bus.publish(typed("b1", "plugin.b.x"), &registry).await;
+    assert_eq!(next(&mut rx).await.event_id, "b1");
+    bus.unsubscribe("dev", vec!["plugin.b.x".into()]);
+    bus.publish(typed("b2", "plugin.b.x"), &registry).await;
+    bus.publish(typed("a1", "plugin.a.x"), &registry).await;
+    assert_eq!(next(&mut rx).await.event_id, "a1");
+}
+
+#[tokio::test]
+async fn stream_without_store_is_refused() {
+    let bus = EventBus::new();
+    let (tx, _rx) = mpsc::channel(1);
+    assert!(!bus.subscribe_stream("dev", vec!["plugin.a.x".into()], "now", tx));
+}
+
+#[tokio::test]
+async fn publish_remote_drops_a_replayed_duplicate() {
+    let bus = store_bus("remote_dup");
+    let registry = make_registry();
+    let mut rx = register_plugin(&registry, "sub", 1);
+    bus.subscribe("sub", vec!["plugin.a.x".into()]);
+    bus.publish_remote(typed("r1", "plugin.a.x"), &registry)
+        .await;
+    bus.publish_remote(typed("r1", "plugin.a.x"), &registry)
+        .await;
+    assert_eq!(
+        decode_event_from_frame(rx.recv().await.unwrap()).event_id,
+        "r1"
+    );
+    assert!(rx.try_recv().is_err(), "duplicate must not be delivered");
+}
+
+#[tokio::test]
+async fn subscription_changes_bump_the_generation() {
+    let bus = EventBus::new();
+    let mut gen = bus.watch_subscriptions();
+    gen.borrow_and_update();
+    bus.subscribe("p", vec!["plugin.a.x".into()]);
+    assert!(gen.has_changed().unwrap());
+    assert_eq!(bus.subscribed_patterns(), vec!["plugin.a.x".to_string()]);
+    gen.borrow_and_update();
+    bus.unsubscribe_all("p");
+    assert!(gen.has_changed().unwrap());
+    assert!(bus.subscribed_patterns().is_empty());
 }
