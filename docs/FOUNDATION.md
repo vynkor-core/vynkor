@@ -11,14 +11,14 @@ release cycle; FND-04/05 stop the same bugs from coming back.
 | ID | Task | Repos | Size | Status |
 |----|------|-------|------|--------|
 | FND-01 | Interfaces and explicit providers instead of a flat action namespace | wire, kernel, sdk×3, plugins | L | done: wire 0.0.6, sdk 0.0.8, sdk-python/cpp, kernel 0.1.6 routing, stt/tts/speech `implements` |
-| FND-02 | Dependency contract: hard vs optional, checked in CI | plugins, kernel | M | checker + `uses` in CI, doctor in 0.1.6; `uses` names interfaces (`tts@1`): this PR; runtime warning todo |
+| FND-02 | Dependency contract: hard vs optional, checked in CI | plugins, kernel | M | done: checker + `uses` in CI, doctor in 0.1.6, `uses` names interfaces (`tts@1`) in 0.1.7; runtime warning per undeclared (caller, provider) pair: this PR |
 | FND-03 | `vyn call`: invoke plugin actions from the kernel CLI | kernel | S | done: `vyn call` in 0.1.6; `vyn-act` removed, test scripts use `vyn call` |
 | FND-04 | Behavioural conformance kit for every SDK | wire, sdk×3 | M | todo |
 | FND-05 | One install path for plugins; `vynm` drop-in bugs | manager, kernel | M | `.disabled` fix in vynm 0.1.1; `vynm adopt` (dev installs): vynkor-manager#65; doctor flags hand-placed plugins: this PR; `install --dev` todo |
 | FND-06 | Release pipeline and signing-key custody | plugins | M | todo |
 | FND-07 | Plugin data schema versions and migrations | plugins, manager | M | todo |
 | FND-08 | `<slug>_status` convention and health in `vyn status` | plugins, kernel | M | kernel HEALTH column in 0.1.7; every plugin has `<slug>_status` (plugins#170, CI-enforced) |
-| FND-09 | Config strictness: report unknown keys | kernel | S | todo |
+| FND-09 | Config strictness: report unknown keys | kernel | S | done: `vyn doctor` warns per unknown key with the closest known one: this PR |
 | FND-10 | Cross-kernel event subscriptions over the bridge | kernel | L | todo |
 | FND-11 | Post-release store smoke test | plugins | S | todo |
 

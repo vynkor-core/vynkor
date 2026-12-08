@@ -115,6 +115,18 @@ impl PluginLoader {
             match validate_plugin_def(def) {
                 Ok(m) => {
                     if let Some(manifest) = &m {
+                        manager.registry().set_declared_deps(
+                            def.id.clone(),
+                            crate::plugins::registry::DeclaredDeps {
+                                deps: manifest
+                                    .requires
+                                    .iter()
+                                    .chain(&manifest.uses)
+                                    .cloned()
+                                    .collect(),
+                                implements: manifest.implements.clone(),
+                            },
+                        );
                         let mut requirements = HashMap::new();
                         if let Some(actions) = &manifest.actions {
                             for spec in actions {

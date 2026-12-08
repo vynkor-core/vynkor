@@ -889,6 +889,17 @@ impl MessageRouter {
                     ActionLookup::Dormant(id) => (id.clone(), false),
                     _ => (String::new(), false),
                 };
+                // FND-02: runtime net for deps the static scan cannot see
+                if !provider_id.is_empty()
+                    && registry.first_undeclared_call(&caller_id, &provider_id)
+                {
+                    warn!(
+                        caller = %caller_id,
+                        provider = %provider_id,
+                        action = %req.action,
+                        "plugin calls a provider it does not declare in `requires` or `uses`"
+                    );
+                }
                 let mut lazy_unavailable = false;
                 let not_found_status = match lookup {
                     _ if caller_denied => {
