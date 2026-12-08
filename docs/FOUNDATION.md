@@ -13,7 +13,7 @@ release cycle; FND-04/05 stop the same bugs from coming back.
 | FND-01 | Interfaces and explicit providers instead of a flat action namespace | wire, kernel, sdk×3, plugins | L | done: wire 0.0.6, sdk 0.0.8, sdk-python/cpp, kernel 0.1.6 routing, stt/tts/speech `implements` |
 | FND-02 | Dependency contract: hard vs optional, checked in CI | plugins, kernel | M | done: checker + `uses` in CI, doctor in 0.1.6, `uses` names interfaces (`tts@1`) in 0.1.7; runtime warning per undeclared (caller, provider) pair: this PR |
 | FND-03 | `vyn call`: invoke plugin actions from the kernel CLI | kernel | S | done: `vyn call` in 0.1.6; `vyn-act` removed, test scripts use `vyn call` |
-| FND-04 | Behavioural conformance kit for every SDK | wire, sdk×3 | M | todo |
+| FND-04 | Behavioural conformance kit for every SDK | wire, sdk×3 | M | done: `wire-conformance` in vynkor-wire 0.0.7 (9 scenarios, docs/CONFORMANCE.md); conformance CI job in sdk#30, sdk-python#19, sdk-cpp#19 (C++ loop no longer waits for in-flight handlers on disconnect) |
 | FND-05 | One install path for plugins; `vynm` drop-in bugs | manager, kernel | M | done: `.disabled` fix in vynm 0.1.1; `vynm adopt` 0.1.2; `vynm install --dev <dir>` 0.1.3; doctor flags hand-placed plugins in vyn 0.1.8. `update --include-dev` dropped: `vynm install <slug>` hands a dev plugin back to the store |
 | FND-06 | Release pipeline and signing-key custody | plugins | M | todo |
 | FND-07 | Plugin data schema versions and migrations | plugins, manager | M | todo |
@@ -214,6 +214,19 @@ the kernel spawns. Scenarios, first set:
 
 Each SDK's CI downloads the wire release's `wire-conformance` and runs all
 scenarios. A new SDK is "supported" only when all pass.
+
+### As built
+
+`cargo install vynkor-wire --features conformance --bin wire-conformance`
+(0.0.7). Nine scenarios: register, burst, disconnect, shutdown, large,
+events, slow-handler, confirmation, mac. Changes from the design above,
+explained in vynkor-wire `docs/CONFORMANCE.md`: 900 KiB instead of 4 MiB
+(1 MiB message cap), answers checked in any order, a slow handler not
+blocking others instead of the caller-side timeout, and an unauthorised
+confirm answered with `ACTION_ERROR` "permission denied". Scenarios live in
+the binary, not data files. The disconnect limit is 2 s. Each SDK's CI
+runs its `examples/conformance_plugin.*`; running it found and fixed a C++
+bug (the concurrent loop joined in-flight handlers after a disconnect).
 
 ---
 
