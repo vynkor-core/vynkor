@@ -89,6 +89,16 @@ impl Kernel {
         crate::metrics::init_metrics();
         crate::plugins::runner::set_cgroup_instance(&config.pid_file);
 
+        if let Some(legacy) = crate::utils::config::legacy_runtime_data_dir() {
+            if legacy != config.data_dir {
+                tracing::warn!(
+                    legacy = %legacy.display(),
+                    data_dir = %config.data_dir.display(),
+                    "an earlier kernel kept its data in the runtime dir, which is wiped at \
+                     reboot; to keep it, stop the kernel and move its contents into data_dir"
+                );
+            }
+        }
         let event_store = match EventStore::new(&config.data_dir) {
             Ok(s) => {
                 let s = Arc::new(s);

@@ -1,8 +1,10 @@
 port: 8000 # binary default (UX-3: keep in sync with config.rs default_port)
 log_level: debug
-# pid_file / log_file / data_dir default to a per-user private dir
-# (XDG_RUNTIME_DIR, /run/user/<uid>, or ~/.local/state/vyn/run) — never the shared
-# /tmp (AUDIT M-09, S2). Uncomment to override:
+# pid_file / log_file default to a per-user private dir (XDG_RUNTIME_DIR,
+# /run/user/<uid>, or ~/.local/state/vyn/run) — never the shared /tmp (AUDIT
+# M-09, S2). data_dir (event store, devices, plugin data) defaults to
+# $XDG_DATA_HOME/vyn/data or ~/.local/share/vyn/data: it must survive reboots.
+# Uncomment to override:
 pid_file: /run/user/1000/vyn.pid
 log_file: /run/user/1000/vyn.log
 # data_dir: /path/to/events
