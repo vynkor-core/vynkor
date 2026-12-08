@@ -84,6 +84,7 @@ impl PluginSupervisor {
                         event_type: "system.plugin_died".to_string(),
                         payload_json: payload.into_bytes(),
                         retry_count: 0,
+                        ..Default::default()
                     },
                     reg,
                 )

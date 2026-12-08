@@ -19,7 +19,7 @@ release cycle; FND-04/05 stop the same bugs from coming back.
 | FND-07 | Plugin data schema versions and migrations | plugins, manager | M | done: `_shared/plugin-schema` + newer-data refusal in ai/sync/vector-db (plugins#175); vynm 0.1.4 snapshots data on update, rollback restores it; kernel 0.1.10 default `data_dir` off tmpfs. KV plugins adopt `schema_version` at their next format change |
 | FND-08 | `<slug>_status` convention and health in `vyn status` | plugins, kernel | M | kernel HEALTH column in 0.1.7; every plugin has `<slug>_status` (plugins#170, CI-enforced) |
 | FND-09 | Config strictness: report unknown keys | kernel | S | done: `vyn doctor` warns per unknown key with the closest known one: this PR |
-| FND-10 | Cross-kernel event subscriptions over the bridge | kernel | L | todo |
+| FND-10 | Cross-kernel event subscriptions over the bridge | kernel | L | done: protocol 1.10 (`Event.cursor`, `Subscribe.since`), per-subscriber event streams from the store, client bridge mirrors `plugin.*` subscriptions and resumes from a saved cursor |
 | FND-11 | Post-release store smoke test | plugins | S | done: `scripts/store-smoke.sh` (plugins#172); first run found vynm installing the oldest version (vynm 0.1.3), speech needing libopus0 (0.2.2) and sound denied on no-auth kernels (0.1.1) |
 
 Already closed (checked, kept here so nobody re-opens them):
@@ -337,12 +337,40 @@ silently. Keep loading lenient; make `vyn doctor` collect unknown keys
 
 ## FND-10 · Cross-kernel event subscriptions
 
-The bridge relays actions but not host→client event subscriptions
-(documented in `vynkor-plugins/plugins/sync-client/README.md`, "Known
-limitation"). Events reach only subscribers connected to the same kernel,
-so multi-device sync works only within one kernel. Needed before any
-multi-device feature: relay `Subscribe` through the bridge, replay from the
-event store on reconnect (`since` cursor), at-least-once with ids.
+The bridge relayed actions but not host→client event subscriptions
+(`vynkor-plugins/plugins/sync-client/README.md`, "Known limitation").
+Events reached only subscribers connected to the same kernel, so
+multi-device sync worked only within one kernel.
+
+### Design (done)
+
+- **Store order.** `events.db` schema 1: every row gets a never-reused
+  `seq` (AUTOINCREMENT) and the store gets an `epoch` (random, per
+  database) in a `meta` table. A v0 database is rebuilt in place, rows
+  keep their insertion order; a newer schema is refused.
+- **Streams.** `Subscribe.since` non-empty asks for a stream instead of
+  fan-out: `"now"` starts at the store's end, `"<epoch>:<seq>"` resumes
+  after that event, a cursor from another epoch replays everything still
+  stored. A per-subscriber task tails the store by `seq`, sends only
+  matching events, each with `Event.cursor`, and awaits the subscriber's
+  channel (ordered, lossless, a slow subscriber stalls only itself). The
+  first frame is a `system.event_cursor` marker carrying the start
+  position. Without an event store the kernel falls back to live
+  delivery. `src/events/bus.rs` (`subscribe_stream`, `run_stream`).
+- **Client bridge.** Mirrors the local `plugin.*` subscription set to
+  the host (`*` and `system.*` stay local — they would describe the
+  host's own plugins), with the saved cursor on the first Subscribe of a
+  connection. Host events are published on the local bus with their
+  original id and type (`publish_remote`; a replayed id already in the
+  local store is dropped), then the cursor is saved in `events.db` meta
+  (`bridge_cursor`). Delivery to local plugins is the ordinary local
+  at-least-once path. Plugins never see `cursor`. `src/bridge/mod.rs`.
+- Also fixed: aborting the bridge (kernel shutdown, embedded kernel stop)
+  left its writer task and the host connection alive.
+
+Limits: replay reaches back only as far as `event_retention_secs` keeps
+terminal events (a warning is logged when the cursor predates retention);
+events flow host → client only.
 
 ## FND-11 · Post-release store smoke
 

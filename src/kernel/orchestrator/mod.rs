@@ -225,7 +225,8 @@ impl Kernel {
                     Arc::clone(&registry),
                     ws_router_tx.clone(),
                     handle.clone(),
-                );
+                )
+                .with_events(Arc::clone(&event_bus));
                 background_handles.push(tokio::spawn(bridge.run()));
                 Some(handle)
             } else {
