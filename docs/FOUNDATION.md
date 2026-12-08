@@ -15,8 +15,8 @@ release cycle; FND-04/05 stop the same bugs from coming back.
 | FND-03 | `vyn call`: invoke plugin actions from the kernel CLI | kernel | S | done: `vyn call` in 0.1.6; `vyn-act` removed, test scripts use `vyn call` |
 | FND-04 | Behavioural conformance kit for every SDK | wire, sdk×3 | M | done: `wire-conformance` in vynkor-wire 0.0.7 (9 scenarios, docs/CONFORMANCE.md); conformance CI job in sdk#30, sdk-python#19, sdk-cpp#19 (C++ loop no longer waits for in-flight handlers on disconnect) |
 | FND-05 | One install path for plugins; `vynm` drop-in bugs | manager, kernel | M | done: `.disabled` fix in vynm 0.1.1; `vynm adopt` 0.1.2; `vynm install --dev <dir>` 0.1.3; doctor flags hand-placed plugins in vyn 0.1.8. `update --include-dev` dropped: `vynm install <slug>` hands a dev plugin back to the store |
-| FND-06 | Release pipeline and signing-key custody | plugins | M | todo |
-| FND-07 | Plugin data schema versions and migrations | plugins, manager | M | todo |
+| FND-06 | Release pipeline and signing-key custody | plugins | M | done: CI builds unsigned, `scripts/sign-and-publish.sh` signs on the maintainer machine (plugins#174, docs/RELEASING.md); seed gpg-encrypted; vynm trusts key lists (0.1.4); rotation rehearsed on a local store |
+| FND-07 | Plugin data schema versions and migrations | plugins, manager | M | done: `_shared/plugin-schema` + newer-data refusal in ai/sync/vector-db (plugins#175); vynm 0.1.4 snapshots data on update, rollback restores it; kernel 0.1.10 default `data_dir` off tmpfs. KV plugins adopt `schema_version` at their next format change |
 | FND-08 | `<slug>_status` convention and health in `vyn status` | plugins, kernel | M | kernel HEALTH column in 0.1.7; every plugin has `<slug>_status` (plugins#170, CI-enforced) |
 | FND-09 | Config strictness: report unknown keys | kernel | S | done: `vyn doctor` warns per unknown key with the closest known one: this PR |
 | FND-10 | Cross-kernel event subscriptions over the bridge | kernel | L | todo |
@@ -276,6 +276,14 @@ Package. The signing seed is a plain file. Rotation and revocation
 - Rehearse rotation on a staging bucket: second key, `vynm` accepting both,
   revoke the first, publish, install.
 
+As built: release.yml has no secrets; `sign-and-publish.sh --run <id>`
+checks the artifact against the live registry (`sign-release.py`), signs
+with the seed piped from gpg, publishes and opens the registry PR. gpg
+instead of age (already installed). The R2 token cannot create buckets, so
+rotation was rehearsed on a local HTTP store with two test keys and a
+vynm trusting A, A+B, then B only. Revocation is client-side: registry.json
+is not signed as a whole.
+
 ---
 
 ## FND-07 · Plugin data migrations
@@ -293,6 +301,15 @@ reading new data.
   data).
 - `vynm update` snapshots the plugin's data dir and its `database`
   namespace before applying; `rollback` restores both.
+
+As built: the shared crate is `vynkor-plugin-schema` (`check` → current,
+ordered migrations, or `TooNew`). ai, sync and vector-db check
+`PRAGMA user_version`; chats already did. vynm copies
+`<data_dir>/plugins/<slug>` and `database/<slug>.db*` into
+`<slug>.prev.data`; rollback swaps it back (the `database` plugin itself is
+skipped). Found on the way: with `data_dir` unset the kernel kept all data
+in the runtime tmpfs, lost at reboot; 0.1.10 defaults to
+`~/.local/share/vyn/data`.
 
 ---
 
