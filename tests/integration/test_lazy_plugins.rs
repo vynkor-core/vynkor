@@ -286,9 +286,6 @@ struct Harness {
 /// recorded dormant
 async fn harness(opts: Opts) -> Harness {
     let dir = tempfile::tempdir().unwrap();
-    // another test's socket bind briefly sets umask 0o177 process-wide, which
-    // can leave this dir without its x bit
-    std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
     let sock = dir.path().join("k.sock").to_string_lossy().into_owned();
     let registry = Arc::new(PluginRegistry::new());
     registry.register_dormant(DormantPlugin {
