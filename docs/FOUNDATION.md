@@ -14,13 +14,13 @@ release cycle; FND-04/05 stop the same bugs from coming back.
 | FND-02 | Dependency contract: hard vs optional, checked in CI | plugins, kernel | M | done: checker + `uses` in CI, doctor in 0.1.6, `uses` names interfaces (`tts@1`) in 0.1.7; runtime warning per undeclared (caller, provider) pair: this PR |
 | FND-03 | `vyn call`: invoke plugin actions from the kernel CLI | kernel | S | done: `vyn call` in 0.1.6; `vyn-act` removed, test scripts use `vyn call` |
 | FND-04 | Behavioural conformance kit for every SDK | wire, sdk×3 | M | todo |
-| FND-05 | One install path for plugins; `vynm` drop-in bugs | manager, kernel | M | `.disabled` fix in vynm 0.1.1; `vynm adopt` (dev installs): vynkor-manager#65; doctor flags hand-placed plugins: this PR; `install --dev` todo |
+| FND-05 | One install path for plugins; `vynm` drop-in bugs | manager, kernel | M | done: `.disabled` fix in vynm 0.1.1; `vynm adopt` 0.1.2; `vynm install --dev <dir>` 0.1.3; doctor flags hand-placed plugins in vyn 0.1.8. `update --include-dev` dropped: `vynm install <slug>` hands a dev plugin back to the store |
 | FND-06 | Release pipeline and signing-key custody | plugins | M | todo |
 | FND-07 | Plugin data schema versions and migrations | plugins, manager | M | todo |
 | FND-08 | `<slug>_status` convention and health in `vyn status` | plugins, kernel | M | kernel HEALTH column in 0.1.7; every plugin has `<slug>_status` (plugins#170, CI-enforced) |
 | FND-09 | Config strictness: report unknown keys | kernel | S | done: `vyn doctor` warns per unknown key with the closest known one: this PR |
 | FND-10 | Cross-kernel event subscriptions over the bridge | kernel | L | todo |
-| FND-11 | Post-release store smoke test | plugins | S | todo |
+| FND-11 | Post-release store smoke test | plugins | S | done: `scripts/store-smoke.sh` (plugins#172); first run found vynm installing the oldest version (vynm 0.1.3), speech needing libopus0 (0.2.2) and sound denied on no-auth kernels (0.1.1) |
 
 Already closed (checked, kept here so nobody re-opens them):
 
@@ -238,7 +238,8 @@ back next to `speech`.
 
 - `vynm install --dev <dir>`: install a local build into the ledger marked
   `source: dev` with its digest; `verify` reports `DEV` (not TAMPERED);
-  `update` skips `dev` entries unless `--include-dev`.
+  `update` skips `dev` entries (`vynm install <slug>` returns one to the
+  store).
 - `vynm adopt <slug>`: take an existing hand-configured plugin into the
   ledger (records its current tree as `dev`).
 - `vyn doctor`: warn about configured plugins that are not in the ledger.
