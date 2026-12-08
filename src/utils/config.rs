@@ -410,13 +410,31 @@ fn default_log_path() -> PathBuf {
         .unwrap_or_else(|| PathBuf::from("vyn.log"))
 }
 
-/// Per-user private data dir for the event store and per-plugin state.
-/// S2: the events DB must never live in world-writable `/tmp` — a local user
-/// could pre-create the path and forge pending events.
+/// Per-user data dir for the event store, paired devices and per-plugin
+/// state: `$XDG_DATA_HOME/vyn/data`, else `~/.local/share/vyn/data`.
+/// S2: never world-writable `/tmp` (a local user could pre-create the path
+/// and forge pending events). FND-07: never the runtime dir either, which
+/// is a tmpfs wiped at every reboot.
 fn default_data_dir() -> PathBuf {
-    vynkor_wire::socket::default_private_dir()
-        .map(|dir| dir.join("vyn-data"))
-        .unwrap_or_else(|| PathBuf::from("vyn-data"))
+    if let Some(dir) = std::env::var_os("XDG_DATA_HOME").filter(|d| !d.is_empty()) {
+        return PathBuf::from(dir).join("vyn").join("data");
+    }
+    if let Some(home) = std::env::var_os("HOME").filter(|h| !h.is_empty()) {
+        return PathBuf::from(home)
+            .join(".local")
+            .join("share")
+            .join("vyn")
+            .join("data");
+    }
+    PathBuf::from("vyn-data")
+}
+
+/// Where kernels before 0.1.10 kept their data when `data_dir` was unset:
+/// the runtime dir. Returned only while it still exists, so startup can say
+/// that data is left behind there.
+pub fn legacy_runtime_data_dir() -> Option<PathBuf> {
+    let dir = vynkor_wire::socket::default_private_dir()?.join("vyn-data");
+    dir.is_dir().then_some(dir)
 }
 
 fn default_watchdog_interval() -> u64 {
@@ -775,28 +793,34 @@ mod tests {
     }
 
     #[test]
-    fn default_data_dir_uses_xdg_runtime_dir() {
-        temp_env::with_var("XDG_RUNTIME_DIR", Some("/run/user/1000"), || {
-            let path = default_data_dir();
-            assert_eq!(path, PathBuf::from("/run/user/1000/vyn-data"));
-        });
+    fn default_data_dir_is_persistent_xdg_data_home() {
+        temp_env::with_vars(
+            [
+                ("XDG_DATA_HOME", Some("/home/u/.data")),
+                ("XDG_RUNTIME_DIR", Some("/run/user/1000")),
+            ],
+            || assert_eq!(default_data_dir(), PathBuf::from("/home/u/.data/vyn/data")),
+        );
     }
 
     #[test]
-    fn default_data_dir_never_falls_back_to_shared_tmp() {
-        temp_env::with_var_unset("XDG_RUNTIME_DIR", || {
-            let path = default_data_dir();
-            assert!(
-                !path.starts_with("/tmp"),
-                "data_dir must not default into world-writable /tmp (AUDIT S2)"
-            );
-            let path_str = path.to_string_lossy();
-            assert!(
-                path.starts_with("/run/user/") || path_str.contains("/.local/state/vyn/"),
-                "expected a per-user private data dir, got {}",
-                path.display()
-            );
-        });
+    fn default_data_dir_falls_back_to_home_local_share() {
+        temp_env::with_vars(
+            [
+                ("XDG_DATA_HOME", None),
+                ("HOME", Some("/home/u")),
+                ("XDG_RUNTIME_DIR", Some("/run/user/1000")),
+            ],
+            || {
+                let path = default_data_dir();
+                assert_eq!(path, PathBuf::from("/home/u/.local/share/vyn/data"));
+                assert!(!path.starts_with("/tmp"), "AUDIT S2");
+                assert!(
+                    !path.starts_with("/run/user"),
+                    "FND-07: runtime dir is a tmpfs"
+                );
+            },
+        );
     }
 
     fn write_minimal_config(dir: &tempfile::TempDir, extras: &str) -> String {
