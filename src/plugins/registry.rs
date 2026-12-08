@@ -98,6 +98,15 @@ pub struct PluginEntry {
     pub user_id: String,
 }
 
+/// FND-02: a plugin's declared dependencies, from its `plugin.json`.
+#[derive(Debug, Clone, Default)]
+pub struct DeclaredDeps {
+    /// `requires` ∪ `uses`: plugin ids and interface names (`tts@1`).
+    pub deps: std::collections::HashSet<String>,
+    /// Interfaces the plugin implements (`tts@1`).
+    pub implements: Vec<String>,
+}
+
 pub struct PluginRegistry {
     by_plugin_id: DashMap<String, Arc<PluginEntry>>,
     by_conn_id: DashMap<u64, String>,
@@ -109,6 +118,12 @@ pub struct PluginRegistry {
     /// required PermissionType). Populated at load time from the manifest; the
     /// router consults it before the legacy hardcoded map.
     action_requirements: DashMap<String, HashMap<String, PermissionType>>,
+    /// FND-02: plugin id → what its `plugin.json` declares (`requires` ∪
+    /// `uses`, and `implements`). Set at load time; consulted by the router
+    /// to warn about calls to providers the caller never declared.
+    declared_deps: DashMap<String, DeclaredDeps>,
+    /// (caller, provider) pairs already warned about, so each pair logs once.
+    undeclared_warned: DashMap<(String, String), ()>,
     /// action name → provider plugin_id, for O(1) routing lookups (PERF-3).
     /// Holds the unambiguous single declarer; a second declarer of the same
     /// action is evacuated to `ambiguous_actions` so routing keeps surfacing
@@ -145,6 +160,8 @@ impl PluginRegistry {
             devices: DashMap::new(),
             pending_actions: DashMap::new(),
             action_requirements: DashMap::new(),
+            declared_deps: DashMap::new(),
+            undeclared_warned: DashMap::new(),
             action_index: DashMap::new(),
             ambiguous_actions: DashMap::new(),
             dormant: DashMap::new(),
@@ -528,6 +545,36 @@ impl PluginRegistry {
         self.action_requirements
             .get(plugin_id)
             .and_then(|m| m.get(action).copied())
+    }
+
+    /// FND-02: record what `plugin_id` declares in its manifest.
+    pub fn set_declared_deps(&self, plugin_id: String, deps: DeclaredDeps) {
+        self.declared_deps.insert(plugin_id, deps);
+    }
+
+    /// FND-02: `true` the first time `caller` reaches `provider` without
+    /// naming it (or an interface it implements) in `requires`/`uses`.
+    /// Callers with no recorded manifest (CLI, devices, desktop clients) and
+    /// self-calls never count.
+    pub fn first_undeclared_call(&self, caller: &str, provider: &str) -> bool {
+        if caller == provider {
+            return false;
+        }
+        let declared = {
+            let Some(c) = self.declared_deps.get(caller) else {
+                return false;
+            };
+            c.deps.contains(provider)
+                || self
+                    .declared_deps
+                    .get(provider)
+                    .is_some_and(|p| p.implements.iter().any(|i| c.deps.contains(i)))
+        };
+        !declared
+            && self
+                .undeclared_warned
+                .insert((caller.to_string(), provider.to_string()), ())
+                .is_none()
     }
 
     pub fn clear_action_requirements(&self, plugin_id: &str) {
@@ -1162,5 +1209,37 @@ mod tests {
                 DeviceMeta::default(),
             )
             .is_err());
+    }
+
+    #[test]
+    fn undeclared_calls_warn_once_per_pair() {
+        let r = PluginRegistry::new();
+        r.set_declared_deps(
+            "notify".into(),
+            DeclaredDeps {
+                deps: ["database".to_string(), "tts@1".to_string()].into(),
+                implements: vec![],
+            },
+        );
+        r.set_declared_deps(
+            "speech".into(),
+            DeclaredDeps {
+                deps: Default::default(),
+                implements: vec!["tts@1".into()],
+            },
+        );
+        assert!(!r.first_undeclared_call("notify", "database"));
+        assert!(!r.first_undeclared_call("notify", "speech"), "via tts@1");
+        assert!(!r.first_undeclared_call("notify", "notify"));
+        assert!(
+            !r.first_undeclared_call("vyn-cli-1", "network"),
+            "no manifest"
+        );
+        assert!(r.first_undeclared_call("notify", "network"));
+        assert!(
+            !r.first_undeclared_call("notify", "network"),
+            "once per pair"
+        );
+        assert!(r.first_undeclared_call("speech", "network"));
     }
 }

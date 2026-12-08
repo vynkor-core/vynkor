@@ -12,7 +12,9 @@
 //!   configured;
 //! - action names declared by more than one plugin (the router refuses to
 //!   route those, so every call fails with ACTION_NOT_FOUND);
-//! - sandboxed plugins: user namespaces are available.
+//! - sandboxed plugins: user namespaces are available;
+//! - keys the config or a drop-in sets that the kernel does not know
+//!   (typos are otherwise ignored silently), with the closest known key.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -443,6 +445,28 @@ pub fn check_config(cfg: &Config) -> Vec<Finding> {
     out
 }
 
+/// FND-09: one warning per key serde skipped while loading.
+pub fn unknown_key_findings(config_path: &str) -> Vec<Finding> {
+    crate::utils::config_keys::unknown_keys(config_path)
+        .into_iter()
+        .map(|u| {
+            let hint = u
+                .suggestion
+                .map(|k| format!(" (did you mean `{k}`?)"))
+                .unwrap_or_default();
+            f(
+                Level::Warn,
+                "config",
+                format!(
+                    "{}: unknown key `{}` is ignored{hint}",
+                    u.file.display(),
+                    u.path
+                ),
+            )
+        })
+        .collect()
+}
+
 fn render(findings: &[Finding]) -> String {
     let width = findings.iter().map(|f| f.subject.len()).max().unwrap_or(0);
     findings
@@ -469,7 +493,8 @@ pub fn handle(config_path: &str) -> anyhow::Result<()> {
             std::process::exit(1);
         }
     };
-    let findings = check_config(&cfg);
+    let mut findings = check_config(&cfg);
+    findings.extend(unknown_key_findings(config_path));
     print!("{}", render(&findings));
     let fails = findings.iter().filter(|x| x.level == Level::Fail).count();
     let warns = findings.iter().filter(|x| x.level == Level::Warn).count();
