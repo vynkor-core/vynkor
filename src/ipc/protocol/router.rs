@@ -718,6 +718,7 @@ impl MessageRouter {
                                     registry, &plugin_id,
                                 ),
                                 retry_count: 0,
+                                ..Default::default()
                             },
                             registry,
                         )
@@ -758,7 +759,18 @@ impl MessageRouter {
                         sub.event_types,
                         config_permissions,
                     );
-                    if !types.is_empty() {
+                    // FND-10: a `since` asks for the ordered, resumable
+                    // stream (a bridged device kernel); without a store it
+                    // degrades to live delivery
+                    if !types.is_empty()
+                        && (sub.since.is_empty()
+                            || !event_bus.subscribe_stream(
+                                &entry.plugin_id,
+                                types.clone(),
+                                &sub.since,
+                                entry.write_tx.clone(),
+                            ))
+                    {
                         event_bus.subscribe(&entry.plugin_id, types);
                     }
                 }
@@ -804,6 +816,7 @@ impl MessageRouter {
                                 event_type: namespaced_type,
                                 payload_json: req.payload_json,
                                 retry_count: 0,
+                                ..Default::default()
                             },
                             registry,
                         )

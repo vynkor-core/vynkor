@@ -78,6 +78,7 @@ async fn system_plugin_left_published_on_disconnect() {
                 event_type: "system.plugin_left".to_string(),
                 payload_json: b"{}".to_vec(),
                 retry_count: 0,
+                ..Default::default()
             },
             &registry,
         )

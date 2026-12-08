@@ -34,8 +34,8 @@ path = "tests/integration/mod.rs"
 
 [dependencies]
 # `vyn call` connects as a client (src/cli/call.rs)
-vynkor-sdk = "0.0.8"
-vynkor-wire = { version = "0.0.6", features = ["manifest"] }
+vynkor-sdk = "0.0.9"
+vynkor-wire = { version = "0.0.8", features = ["manifest"] }
 tokio = { version = "1", features = ["full"] }
 
 axum = { version = "0.8", features = ["ws"] }

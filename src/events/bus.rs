@@ -1,7 +1,9 @@
 use crate::api::display::device_os_str;
 use crate::events::store::EventStore;
 use crate::ipc::connection::out_frame;
+use crate::ipc::connection::Outbound;
 use crate::ipc::framing::build_frame;
+use crate::ipc::framing::Frame;
 use crate::ipc::protocol::kernel_message_id;
 use crate::plugins::registry::PluginRegistry;
 use crate::proto::vynkor::{envelope, Envelope, Event};
@@ -9,10 +11,33 @@ use dashmap::DashMap;
 use metrics::counter;
 use prost::Message;
 use std::collections::HashSet;
+use std::sync::Mutex;
 use std::sync::{Arc, OnceLock};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
-use tokio::sync::mpsc;
-use tracing::{debug, warn};
+use tokio::sync::{mpsc, watch};
+use tracing::{debug, info, warn};
+
+/// FND-10: the first frame of every stream subscription carries this event
+/// type and the stream's start cursor, so a subscriber that has never seen an
+/// event still has a position to resume from. Never published on the bus.
+pub const EVENT_CURSOR_TYPE: &str = "system.event_cursor";
+
+/// stored events read per store query while a stream catches up
+const STREAM_BATCH: usize = 256;
+
+/// One ordered, resumable subscription (FND-10). Its task tails the event
+/// store by seq and owns delivery for this subscriber; the subscriber is not
+/// in the fan-out maps, so nothing reaches it twice.
+struct Stream {
+    patterns: Arc<Mutex<HashSet<String>>>,
+    task: tokio::task::JoinHandle<()>,
+}
+
+impl Drop for Stream {
+    fn drop(&mut self) {
+        self.task.abort();
+    }
+}
 
 pub struct EventBus {
     // event_type → set of plugin_ids
@@ -22,6 +47,13 @@ pub struct EventBus {
     // decided once (orchestrator attaches after EventStore::new succeeds);
     // the caller's Arc stays authoritative — swapping it broke test harnesses
     store: OnceLock<Option<Arc<EventStore>>>,
+    // plugin_id → its stream subscription (FND-10)
+    streams: DashMap<String, Stream>,
+    // bumped after every persisted publish; stream tasks wait on it
+    head: watch::Sender<u64>,
+    // bumped on every subscription change; the client bridge mirrors
+    // the subscription set to the host
+    generation: watch::Sender<u64>,
 }
 
 impl EventBus {
@@ -30,6 +62,9 @@ impl EventBus {
             subscriptions: DashMap::new(),
             by_plugin: DashMap::new(),
             store: OnceLock::new(),
+            streams: DashMap::new(),
+            head: watch::Sender::new(0),
+            generation: watch::Sender::new(0),
         }
     }
 
@@ -38,6 +73,9 @@ impl EventBus {
             subscriptions: DashMap::new(),
             by_plugin: DashMap::new(),
             store: OnceLock::from(Some(store)),
+            streams: DashMap::new(),
+            head: watch::Sender::new(0),
+            generation: watch::Sender::new(0),
         }
     }
 
@@ -61,6 +99,104 @@ impl EventBus {
             .entry(plugin_id.to_string())
             .or_default()
             .extend(event_types);
+        self.bump_generation();
+    }
+
+    fn bump_generation(&self) {
+        self.generation.send_modify(|g| *g = g.wrapping_add(1));
+    }
+
+    /// Changes whenever any subscription is added or removed.
+    pub fn watch_subscriptions(&self) -> watch::Receiver<u64> {
+        self.generation.subscribe()
+    }
+
+    /// Every pattern some fan-out subscriber currently holds.
+    pub fn subscribed_patterns(&self) -> Vec<String> {
+        self.subscriptions
+            .iter()
+            .filter(|e| !e.value().is_empty())
+            .map(|e| e.key().clone())
+            .collect()
+    }
+
+    /// FND-10: ordered, resumable delivery for `plugin_id`. `since` is
+    /// `"now"` (start at the store's end) or a cursor from a previous
+    /// stream. A second call while the stream runs only adds patterns.
+    /// Returns false when there is no event store — the caller falls back
+    /// to a plain live subscription.
+    pub fn subscribe_stream(
+        &self,
+        plugin_id: &str,
+        event_types: Vec<String>,
+        since: &str,
+        tx: mpsc::Sender<Outbound>,
+    ) -> bool {
+        let Some(store) = self.event_store() else {
+            return false;
+        };
+        match self.streams.entry(plugin_id.to_string()) {
+            dashmap::mapref::entry::Entry::Occupied(e) => {
+                e.get()
+                    .patterns
+                    .lock()
+                    .unwrap_or_else(crate::utils::sync::recover_poison)
+                    .extend(event_types);
+            }
+            dashmap::mapref::entry::Entry::Vacant(v) => {
+                let patterns = Arc::new(Mutex::new(event_types.into_iter().collect()));
+                let task = tokio::spawn(run_stream(
+                    store,
+                    plugin_id.to_string(),
+                    Arc::clone(&patterns),
+                    since.to_string(),
+                    self.head.subscribe(),
+                    tx,
+                ));
+                v.insert(Stream { patterns, task });
+            }
+        }
+        true
+    }
+
+    /// `plugin_id` has a stream subscription open.
+    pub fn has_stream(&self, plugin_id: &str) -> bool {
+        self.streams.contains_key(plugin_id)
+    }
+
+    /// Persist and deliver an event that arrived from another kernel
+    /// (FND-10), keeping its id and type. A replayed duplicate is dropped
+    /// here: the store already has its id.
+    pub async fn publish_remote(&self, event: Event, registry: &PluginRegistry) {
+        if let Some(store) = self.event_store() {
+            match store.persist_new_async(event.clone()).await {
+                Some(true) => self.head.send_modify(|h| *h = h.wrapping_add(1)),
+                Some(false) => {
+                    debug!(event_id = %event.event_id, "remote event already stored, skipped");
+                    return;
+                }
+                // not stored: still deliver live, a replay may duplicate it
+                None => {}
+            }
+        }
+        self.deliver(event, registry).await;
+    }
+
+    pub async fn load_meta(&self, key: &str) -> Option<String> {
+        let store = self.event_store()?;
+        let key = key.to_string();
+        tokio::task::spawn_blocking(move || store.get_meta(&key))
+            .await
+            .ok()
+            .flatten()
+    }
+
+    pub async fn save_meta(&self, key: &str, value: &str) {
+        if let Some(store) = self.event_store() {
+            store
+                .set_meta_async(key.to_string(), value.to_string())
+                .await;
+        }
     }
 
     pub fn unsubscribe(&self, plugin_id: &str, event_types: Vec<String>) {
@@ -74,6 +210,16 @@ impl EventBus {
                 types.remove(t);
             }
         }
+        if let Some(stream) = self.streams.get(plugin_id) {
+            let mut p = stream
+                .patterns
+                .lock()
+                .unwrap_or_else(crate::utils::sync::recover_poison);
+            for t in &event_types {
+                p.remove(t);
+            }
+        }
+        self.bump_generation();
     }
 
     pub fn unsubscribe_all(&self, plugin_id: &str) {
@@ -84,6 +230,9 @@ impl EventBus {
                 }
             }
         }
+        // dropping the Stream aborts its task
+        self.streams.remove(plugin_id);
+        self.bump_generation();
     }
 
     pub fn subscribers(&self, event_type: &str) -> Vec<String> {
@@ -96,6 +245,7 @@ impl EventBus {
     pub async fn publish(&self, event: Event, registry: &PluginRegistry) {
         if let Some(store) = self.event_store() {
             store.persist_async(event.clone()).await;
+            self.head.send_modify(|h| *h = h.wrapping_add(1));
         }
         self.deliver(event, registry).await;
     }
@@ -126,27 +276,11 @@ impl EventBus {
         }
 
         let event_type = event.event_type.clone();
-        // D-10: the bus builds a fresh envelope per delivery (nothing to
-        // preserve from a publisher that never stamped one) — stamp the trace
-        // header so each delivered event is a traceable hop with the same
-        // kernel-wide id space as build_outbound.
-        let env = Envelope {
-            message_id: kernel_message_id(),
-            sender_id: "kernel".to_string(),
-            timestamp: SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .unwrap_or_default()
-                .as_millis() as u64,
-            payload: Some(envelope::Payload::Event(event)),
-        };
-        let mut payload = Vec::new();
-        if env.encode(&mut payload).is_err() {
-            return;
-        }
         // Encoded once per publish; each subscriber below gets an Arc clone
         // (refcount bump) of these bytes, not its own copy.
-        let payload: Arc<[u8]> = payload.into();
-        let message_id = env.message_id;
+        let Some((message_id, payload)) = event_payload(event) else {
+            return;
+        };
 
         for plugin_id in targets {
             match registry.get(&plugin_id) {
@@ -190,6 +324,141 @@ impl EventBus {
                     counter!("events_dropped_total", "reason" => "unregistered").increment(1);
                 }
             }
+        }
+    }
+}
+
+/// D-10: the bus builds a fresh envelope per delivery (nothing to preserve
+/// from a publisher that never stamped one) — stamp the trace header so each
+/// delivered event is a traceable hop with the same kernel-wide id space as
+/// build_outbound.
+fn event_payload(event: Event) -> Option<(String, Arc<[u8]>)> {
+    let env = Envelope {
+        message_id: kernel_message_id(),
+        sender_id: "kernel".to_string(),
+        timestamp: SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_millis() as u64,
+        payload: Some(envelope::Payload::Event(event)),
+    };
+    let mut payload = Vec::new();
+    env.encode(&mut payload).ok()?;
+    Some((env.message_id, payload.into()))
+}
+
+fn event_frame(target: &str, event: Event) -> Option<Frame> {
+    let (_, payload) = event_payload(event)?;
+    Some(build_frame(target, 0, payload))
+}
+
+pub fn format_cursor(epoch: &str, seq: u64) -> String {
+    format!("{epoch}:{seq}")
+}
+
+/// Where a stream starts: after `since` when it is a cursor of this store,
+/// at the store's end for "now", at the oldest stored event for a cursor
+/// from another (wiped, replaced) store.
+fn stream_start(store: &EventStore, since: &str, plugin_id: &str) -> u64 {
+    let head = store.head_seq();
+    if since.is_empty() || since == "now" {
+        return head;
+    }
+    let parsed = since
+        .rsplit_once(':')
+        .and_then(|(epoch, seq)| Some((epoch, seq.parse::<u64>().ok()?)));
+    match parsed {
+        Some((epoch, seq)) if epoch == store.epoch() => {
+            if seq > head {
+                warn!(
+                    plugin_id,
+                    since, head, "stream cursor is ahead of the store, starting at its end"
+                );
+                return head;
+            }
+            if store.oldest_seq().is_some_and(|oldest| oldest > seq + 1) {
+                warn!(
+                    plugin_id,
+                    since, "stream cursor predates retention, some events were pruned"
+                );
+            }
+            seq
+        }
+        _ => {
+            info!(
+                plugin_id,
+                since, "stream cursor is from another event store, replaying all stored events"
+            );
+            0
+        }
+    }
+}
+
+async fn run_stream(
+    store: Arc<EventStore>,
+    plugin_id: String,
+    patterns: Arc<Mutex<HashSet<String>>>,
+    since: String,
+    mut head: watch::Receiver<u64>,
+    tx: mpsc::Sender<Outbound>,
+) {
+    let mut seq = {
+        let (store, since, id) = (Arc::clone(&store), since.clone(), plugin_id.clone());
+        match tokio::task::spawn_blocking(move || stream_start(&store, &since, &id)).await {
+            Ok(s) => s,
+            Err(_) => return,
+        }
+    };
+    let epoch = store.epoch().to_string();
+    let marker = Event {
+        event_type: EVENT_CURSOR_TYPE.to_string(),
+        cursor: format_cursor(&epoch, seq),
+        ..Default::default()
+    };
+    // awaited sends: a stream is ordered and lossless, so a slow subscriber
+    // stalls only its own task, never the publisher
+    let send = |ev: Event| {
+        let tx = tx.clone();
+        let target = plugin_id.clone();
+        async move {
+            match event_frame(&target, ev) {
+                Some(frame) => tx
+                    .send(crate::ipc::connection::out_frame(frame))
+                    .await
+                    .is_ok(),
+                None => true,
+            }
+        }
+    };
+    if !send(marker).await {
+        return;
+    }
+    debug!(plugin_id = %plugin_id, seq, "event stream started");
+    loop {
+        head.borrow_and_update();
+        let batch = store.events_after_async(seq, STREAM_BATCH).await;
+        let full = batch.len() == STREAM_BATCH;
+        for (s, mut ev) in batch {
+            seq = s;
+            let wanted = patterns
+                .lock()
+                .unwrap_or_else(crate::utils::sync::recover_poison)
+                .iter()
+                .any(|p| crate::events::pattern::matches(p, &ev.event_type));
+            if !wanted {
+                continue;
+            }
+            ev.cursor = format_cursor(&epoch, s);
+            ev.retry_count = 0;
+            if !send(ev).await {
+                return;
+            }
+        }
+        if full {
+            continue;
+        }
+        if head.changed().await.is_err() {
+            return;
         }
     }
 }
@@ -244,6 +513,7 @@ pub fn plugin_left_event(plugin_id: &str, payload: Vec<u8>) -> Event {
         event_type: "system.plugin_left".to_string(),
         payload_json: payload,
         retry_count: 0,
+        ..Default::default()
     }
 }
 

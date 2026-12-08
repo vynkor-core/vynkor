@@ -2966,6 +2966,7 @@ async fn register_and_subscribe(
         payload: Some(envelope::Payload::Subscribe(
             vynkor::proto::vynkor::Subscribe {
                 event_types: types.iter().map(|t| t.to_string()).collect(),
+                ..Default::default()
             },
         )),
         ..Default::default()
