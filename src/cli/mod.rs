@@ -296,3 +296,84 @@ mod config_path_tests {
         assert_eq!(resolve_config_path(None, false, None), "config.yaml");
     }
 }
+
+/// The bearer token for the local kernel's HTTP API: `--token`, then
+/// `VYN_JWT_TOKEN`, then a 60 s kernel-admin token minted from the config's
+/// `jwt_secret` (whoever runs `vyn` on the host can already read it). None
+/// when there is none of these: the kernel then runs without auth.
+pub fn api_token(
+    explicit: Option<String>,
+    env: Option<String>,
+    cfg: &crate::utils::config::Config,
+) -> anyhow::Result<Option<String>> {
+    if let Some(t) = explicit.or(env).filter(|t| !t.is_empty()) {
+        return Ok(Some(t));
+    }
+    match &cfg.jwt_secret {
+        Some(secret) => Ok(Some(mint_admin_token(secret, cfg.jwt_audience.clone())?)),
+        None => Ok(None),
+    }
+}
+
+/// Short-lived kernel-admin token signed with the local jwt_secret.
+pub(crate) fn mint_admin_token(secret: &str, audience: Option<String>) -> anyhow::Result<String> {
+    Ok(crate::auth::jwt::mint_device_token(
+        secret.as_bytes(),
+        "vyn-cli",
+        vec![crate::proto::vynkor::PermissionType::PermissionKernelAdmin
+            .as_str_name()
+            .to_string()],
+        vec![],
+        60,
+        &audience.unwrap_or_else(|| "vynkor".to_string()),
+    )?)
+}
+
+#[cfg(test)]
+mod token_tests {
+    use super::*;
+    use crate::auth::jwt::JwtValidator;
+    use crate::utils::config::Config;
+
+    const SECRET: &str = "0123456789abcdef0123456789abcdef";
+
+    fn with_secret() -> Config {
+        Config {
+            jwt_secret: Some(SECRET.into()),
+            ..Config::default()
+        }
+    }
+
+    #[test]
+    fn explicit_then_env_token_win() {
+        let cfg = with_secret();
+        assert_eq!(
+            api_token(Some("a".into()), Some("b".into()), &cfg).unwrap(),
+            Some("a".into())
+        );
+        assert_eq!(
+            api_token(None, Some("b".into()), &cfg).unwrap(),
+            Some("b".into())
+        );
+    }
+
+    #[test]
+    fn local_secret_mints_a_short_admin_token() {
+        let cfg = with_secret();
+        let token = api_token(None, None, &cfg).unwrap().expect("minted");
+        let claims = JwtValidator::new(SECRET.as_bytes())
+            .validate(&token)
+            .unwrap();
+        assert_eq!(claims.sub, "vyn-cli");
+        assert_eq!(
+            claims.permissions,
+            vec!["PERMISSION_KERNEL_ADMIN".to_string()]
+        );
+        assert!(claims.exp - claims.iat <= 60);
+    }
+
+    #[test]
+    fn no_secret_no_token() {
+        assert_eq!(api_token(None, None, &Config::default()).unwrap(), None);
+    }
+}
