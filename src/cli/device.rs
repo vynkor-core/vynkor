@@ -351,20 +351,7 @@ fn local_admin_token(cfg: &Config, config_path: &str) -> anyhow::Result<String> 
             "no jwt_secret in '{config_path}' and no --token/VYN_JWT_TOKEN — pairing needs auth"
         )
     })?;
-    let audience = cfg
-        .jwt_audience
-        .clone()
-        .unwrap_or_else(|| "vynkor".to_string());
-    Ok(crate::auth::jwt::mint_device_token(
-        secret.as_bytes(),
-        "vyn-cli",
-        vec![crate::proto::vynkor::PermissionType::PermissionKernelAdmin
-            .as_str_name()
-            .to_string()],
-        vec![],
-        60,
-        &audience,
-    )?)
+    super::mint_admin_token(secret, cfg.jwt_audience.clone())
 }
 
 /// `300`, `300s`, `5m`, `1h` → seconds.
