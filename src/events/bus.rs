@@ -247,15 +247,29 @@ impl EventBus {
             store.persist_async(event.clone()).await;
             self.head.send_modify(|h| *h = h.wrapping_add(1));
         }
-        self.deliver(event, registry).await;
+        self.deliver_or_settle(event, registry).await;
     }
 
     /// Deliver event to subscribers without persisting to store. Used by retry worker.
     pub async fn redeliver(&self, event: Event, registry: &PluginRegistry) {
-        self.deliver(event, registry).await;
+        self.deliver_or_settle(event, registry).await;
     }
 
-    async fn deliver(&self, event: Event, registry: &PluginRegistry) {
+    /// An event nobody subscribes to can never be acked, so leaving it
+    /// `pending` only lets the retry worker drive it to `dead` — the bulk of
+    /// the dead rows in a real events.db. Settle it as delivered instead;
+    /// stream subscribers replay by sequence, not by status.
+    async fn deliver_or_settle(&self, event: Event, registry: &PluginRegistry) {
+        let event_id = event.event_id.clone();
+        if !self.deliver(event, registry).await {
+            if let Some(store) = self.event_store() {
+                store.mark_delivered_async(event_id).await;
+            }
+        }
+    }
+
+    /// Returns whether the event had any subscriber at all.
+    async fn deliver(&self, event: Event, registry: &PluginRegistry) -> bool {
         let mut targets: HashSet<String> = HashSet::new();
 
         if let Some(subs) = self.subscriptions.get(&event.event_type) {
@@ -272,14 +286,14 @@ impl EventBus {
 
         if targets.is_empty() {
             debug!(event_type = %event.event_type, "event published with no subscribers");
-            return;
+            return false;
         }
 
         let event_type = event.event_type.clone();
         // Encoded once per publish; each subscriber below gets an Arc clone
         // (refcount bump) of these bytes, not its own copy.
         let Some((message_id, payload)) = event_payload(event) else {
-            return;
+            return true;
         };
 
         for plugin_id in targets {
@@ -325,6 +339,7 @@ impl EventBus {
                 }
             }
         }
+        true
     }
 }
 
