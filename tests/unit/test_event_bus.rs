@@ -409,3 +409,60 @@ async fn subscription_changes_bump_the_generation() {
     assert!(gen.has_changed().unwrap());
     assert!(bus.subscribed_patterns().is_empty());
 }
+
+// ── LOCAL_RUNTIME_ISSUES #3: unrouted events must not go dead ────────────────
+
+fn shared_store(tag: &str) -> Arc<vynkor::events::store::EventStore> {
+    use std::os::unix::fs::PermissionsExt;
+    let dir =
+        std::env::temp_dir().join(format!("vynkor_bus_unrouted_{tag}_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+    Arc::new(vynkor::events::store::EventStore::new(&dir).unwrap())
+}
+
+#[tokio::test]
+async fn event_without_subscribers_is_not_left_pending() {
+    let store = shared_store("none");
+    let bus = EventBus::with_store(Arc::clone(&store));
+    let registry = make_registry();
+
+    bus.publish(typed("unrouted-1", "nobody.listens"), &registry)
+        .await;
+    // mark runs on a blocking task; give it a moment
+    for _ in 0..50 {
+        if store.pending_older_than(0).is_empty() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    let pending: Vec<String> = store
+        .pending_older_than(0)
+        .into_iter()
+        .map(|e| e.event_id)
+        .collect();
+    assert!(
+        pending.is_empty(),
+        "no-subscriber event stays pending and the retry worker drives it dead: {pending:?}"
+    );
+}
+
+#[tokio::test]
+async fn event_with_subscriber_stays_pending_until_ack() {
+    let store = shared_store("routed");
+    let bus = EventBus::with_store(Arc::clone(&store));
+    let registry = make_registry();
+    let _rx = register_plugin(&registry, "sub", 1);
+    bus.subscribe("sub", vec!["somebody.listens".to_string()]);
+
+    bus.publish(typed("routed-1", "somebody.listens"), &registry)
+        .await;
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    let pending: Vec<String> = store
+        .pending_older_than(0)
+        .into_iter()
+        .map(|e| e.event_id)
+        .collect();
+    assert_eq!(pending, vec!["routed-1".to_string()]);
+}
