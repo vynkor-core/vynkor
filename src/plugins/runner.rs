@@ -131,16 +131,14 @@ pub fn apply_resource_limits(
 ) -> io::Result<()> {
     use nix::sys::resource::{setrlimit, Resource};
 
-    let joined_cgroup = pids_cgroup
-        .map(|path| join_pids_cgroup(path).is_ok())
-        .unwrap_or(false);
-    if !joined_cgroup {
-        warn!(
-            max_procs,
-            "no per-plugin cgroup pids scope — RLIMIT_NPROC not applied (would count uid-wide \
-             threads and break thread-heavy plugins); process accounting degraded"
-        );
-    }
+    // No logging here: this runs in pre_exec, after fork, where stdout is
+    // already the sandbox shim's pid channel (a log line there fails the
+    // spawn) and tracing's locks are not async-signal-safe. The parent warns
+    // in prepare_pids_cgroup when no scope could be prepared; a failed join
+    // simply leaves the plugin in the kernel's own cgroup.
+    // max_procs is enforced by the scope's pids.max, set by the parent
+    let _ = max_procs;
+    let _joined_cgroup = pids_cgroup.is_some_and(|path| join_pids_cgroup(path).is_ok());
     if max_vmem_mb == 0 {
         // 0 = unlimited — don't impose a new limit, just keep the inherited one.
         // Raising to RLIM_INFINITY would require CAP_SYS_RESOURCE when the hard
@@ -506,6 +504,45 @@ mod tests {
             result.is_ok(),
             "0 vmem should mean unlimited, not error: {result:?}"
         );
+    }
+
+    /// Counts every tracing event emitted while it is the default subscriber.
+    struct CountEvents(std::sync::Arc<std::sync::atomic::AtomicUsize>);
+
+    impl tracing::Subscriber for CountEvents {
+        fn enabled(&self, _: &tracing::Metadata<'_>) -> bool {
+            true
+        }
+        fn new_span(&self, _: &tracing::span::Attributes<'_>) -> tracing::span::Id {
+            tracing::span::Id::from_u64(1)
+        }
+        fn record(&self, _: &tracing::span::Id, _: &tracing::span::Record<'_>) {}
+        fn record_follows_from(&self, _: &tracing::span::Id, _: &tracing::span::Id) {}
+        fn event(&self, _: &tracing::Event<'_>) {
+            self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        }
+        fn enter(&self, _: &tracing::span::Id) {}
+        fn exit(&self, _: &tracing::span::Id) {}
+    }
+
+    /// apply_resource_limits runs in pre_exec, after fork: there the child's
+    /// stdout is already the shim's pid channel, so a log line would be read
+    /// as the plugin pid and fail the spawn (and logging after fork is not
+    /// async-signal-safe). It must stay silent.
+    #[test]
+    #[cfg(target_os = "linux")]
+    fn apply_resource_limits_logs_nothing() {
+        if in_child_process("apply_resource_limits_logs_nothing") {
+            return;
+        }
+        let events = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let counter = CountEvents(std::sync::Arc::clone(&events));
+        tracing::subscriber::with_default(counter, || {
+            apply_resource_limits(64, 512, None).unwrap();
+            apply_resource_limits(64, 0, Some(std::path::Path::new("/nonexistent/cgroup")))
+                .unwrap();
+        });
+        assert_eq!(events.load(std::sync::atomic::Ordering::SeqCst), 0);
     }
 
     #[test]
