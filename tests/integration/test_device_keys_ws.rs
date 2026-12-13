@@ -118,7 +118,10 @@ async fn paired_device_connects_macs_then_revocation_blocks() {
 
     // ── fresh CLI-process view sees the row immediately
     let cli_store = DeviceStore::new(dir.path(), MASTER);
-    assert!(cli_store.active_secret("maintainer-phone").unwrap().is_some());
+    assert!(cli_store
+        .active_secret("maintainer-phone")
+        .unwrap()
+        .is_some());
 
     // ── connect over WS with the paired credential
     let token = mint("maintainer-phone");

@@ -140,8 +140,11 @@ pub fn apply(
         created = created.add_rule(rule).map_err(landlock_err)?;
     }
     // connecting to the kernel's UDS requires resolving the socket path (ABI
-    // v9); older kernels have no such check, and the rule drops harmlessly
-    if let Some(sp) = socket_path {
+    // v9). Older kernels have no such check, but they reject a rule whose only
+    // right they don't know with EINVAL — so the rule is added only where the
+    // right exists (Debian 13 / Ubuntu LTS kernels would otherwise fail every
+    // sandboxed spawn)
+    if let Some(sp) = socket_path.filter(|_| socket_rule_supported(kernel_landlock_abi())) {
         if let Some(rule) = rule_for(sp, access_socket.into(), access_socket.into())? {
             created = created.add_rule(rule).map_err(landlock_err)?;
         }
@@ -170,6 +173,28 @@ pub fn apply(
         "landlock filesystem restriction enforced"
     );
     Ok(())
+}
+
+/// Whether a kernel with Landlock ABI `abi` knows `LANDLOCK_ACCESS_FS_RESOLVE_UNIX`
+/// (introduced with ABI v9).
+fn socket_rule_supported(abi: i32) -> bool {
+    abi >= 9
+}
+
+/// Landlock ABI version of the running kernel; 0 when Landlock is unavailable.
+#[cfg(target_os = "linux")]
+fn kernel_landlock_abi() -> i32 {
+    const LANDLOCK_CREATE_RULESET_VERSION: libc::c_uint = 1;
+    // SAFETY: the version query takes no attribute pointer and no size
+    let abi = unsafe {
+        libc::syscall(
+            libc::SYS_landlock_create_ruleset,
+            std::ptr::null::<libc::c_void>(),
+            0usize,
+            LANDLOCK_CREATE_RULESET_VERSION,
+        )
+    };
+    i32::try_from(abi).unwrap_or(0).max(0)
 }
 
 /// System library dirs needed to exec any dynamically-linked plugin.
@@ -247,6 +272,24 @@ fn parse_paths_env(name: &str) -> Vec<PathBuf> {
 mod tests {
     use super::*;
     use landlock::{Access, AccessFs, ABI};
+
+    #[test]
+    fn socket_rule_only_on_kernels_that_know_resolve_unix() {
+        // ResolveUnix arrived with Landlock ABI v9 (Linux 7.1); older kernels
+        // reject a rule holding only that right with EINVAL, failing the spawn
+        assert!(!socket_rule_supported(0));
+        assert!(!socket_rule_supported(6));
+        assert!(!socket_rule_supported(8));
+        assert!(socket_rule_supported(9));
+        assert!(socket_rule_supported(10));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn reads_the_running_kernel_abi() {
+        // never negative: an unavailable Landlock reads as 0
+        assert!(kernel_landlock_abi() >= 0);
+    }
 
     #[test]
     fn parses_documented_modes() {
