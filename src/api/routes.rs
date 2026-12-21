@@ -9,7 +9,7 @@ use std::time::Instant;
 
 use crate::api::middleware::Caller;
 use crate::auth::jwt::JwtValidator;
-use crate::auth::pairing::{PairPayload, PairRequest, PairingService, TicketView};
+use crate::auth::pairing::{PairRequest, PairingService, TicketView};
 use crate::plugins::loader::{validate_plugin_def, PluginLoader};
 use crate::plugins::manager::PluginManager;
 use crate::utils::errors::{TicketRejection, VynkorError};
@@ -380,8 +380,17 @@ pub async fn pair_device(
 }
 
 #[derive(Deserialize)]
-pub struct ConsumeRequest {
-    pub ticket: String,
+#[serde(untagged, deny_unknown_fields)]
+pub enum ConsumeRequest {
+    Ticket {
+        ticket: String,
+        #[serde(default)]
+        renewable: bool,
+    },
+    Refresh {
+        device_id: String,
+        refresh_token: String,
+    },
 }
 
 /// CD-01: trade a ticket for a per-device credential. Unauthenticated — the
@@ -389,15 +398,20 @@ pub struct ConsumeRequest {
 pub async fn consume_ticket(
     State(state): State<Arc<AppState>>,
     body: Result<Json<ConsumeRequest>, JsonRejection>,
-) -> ApiResult<PairPayload> {
+) -> ApiResult<serde_json::Value> {
     let pairing = pairing_of(&state)?;
     if !pairing.allow_consume() {
         return Err(ApiError::too_many_requests("too many pairing attempts"));
     }
     let Json(req) =
         body.map_err(|_| ApiError::bad_request("body must be {\"ticket\": \"...\"}"))?;
-    pairing
-        .consume(&req.ticket)
-        .map(Json)
-        .map_err(pairing_error)
+    match req {
+        ConsumeRequest::Ticket { ticket, renewable } => pairing.exchange(&ticket, renewable),
+        ConsumeRequest::Refresh {
+            device_id,
+            refresh_token,
+        } => pairing.refresh(&device_id, &refresh_token),
+    }
+    .map(Json)
+    .map_err(pairing_error)
 }

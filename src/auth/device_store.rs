@@ -21,7 +21,7 @@ use aes_gcm::aead::{Aead, KeyInit, Payload};
 use aes_gcm::{Aes256Gcm, Key, Nonce};
 use hkdf::Hkdf;
 use serde::{Deserialize, Serialize};
-use sha2::Sha256;
+use sha2::{Digest, Sha256};
 
 use crate::auth::grants::{self, Grants, Preset};
 use crate::utils::errors::VynkorError;
@@ -57,6 +57,8 @@ pub struct DeviceRecord {
     pub grants: Option<Vec<String>>,
     /// AES-256-GCM(nonce(12) || ciphertext||tag) of the hex secret
     secret_enc: Vec<u8>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    refresh_hash: Option<[u8; 32]>,
 }
 
 impl DeviceRecord {
@@ -84,7 +86,7 @@ pub struct DeviceStore {
     /// HKDF(jwt_master_secret) — the master itself is not retained.
     key: [u8; 32],
     // cd-01: the api now issues too, concurrently — unserialized
-    // read-modify-write would drop rows. cross-process (cli) stays unlocked.
+    // read-modify-write would drop rows. the file lock also serializes CLI revocation.
     write_lock: Mutex<()>,
 }
 
@@ -153,8 +155,18 @@ impl DeviceStore {
         String::from_utf8(pt).map_err(|_| VynkorError::Auth("bad secret encoding".into()))
     }
 
-    fn lock_writes(&self) -> MutexGuard<'_, ()> {
-        self.write_lock.lock().unwrap_or_else(|e| e.into_inner())
+    fn lock_writes(&self) -> Result<(MutexGuard<'_, ()>, fs::File), VynkorError> {
+        let guard = self.write_lock.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(dir) = self.path.parent() {
+            fs::create_dir_all(dir)?;
+        }
+        let file = fs::OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .write(true)
+            .open(self.path.with_extension("lock"))?;
+        file.lock()?;
+        Ok((guard, file))
     }
 
     fn read_all(&self) -> Result<Vec<DeviceRecord>, VynkorError> {
@@ -207,9 +219,21 @@ impl DeviceStore {
         ttl_secs: u64,
         grants: Option<&Grants>,
     ) -> Result<String, VynkorError> {
+        self.issue_session(device_id, name, ttl_secs, grants, None)
+    }
+
+    pub(super) fn issue_session(
+        &self,
+        device_id: &str,
+        name: &str,
+        ttl_secs: u64,
+        grants: Option<&Grants>,
+        refresh: Option<&str>,
+    ) -> Result<String, VynkorError> {
+        let refresh_hash = refresh.map(|t| Sha256::digest(t).into());
         let now = now_secs();
         let secret_hex = random_device_secret_hex();
-        let _guard = self.lock_writes();
+        let _guard = self.lock_writes()?;
         let mut rows = self.read_all()?;
         let enc = self.seal(&secret_hex)?;
         match rows.iter_mut().find(|r| r.device_id == device_id) {
@@ -220,6 +244,7 @@ impl DeviceStore {
                 row.expires_at = now + ttl_secs;
                 row.revoked = false;
                 row.secret_enc = enc;
+                row.refresh_hash = refresh_hash;
                 if let Some(g) = grants {
                     row.grants = Some(grants::to_strings(g));
                 }
@@ -234,10 +259,40 @@ impl DeviceStore {
                     &grants.cloned().unwrap_or_else(|| Preset::User.grants()),
                 )),
                 secret_enc: enc,
+                refresh_hash,
             }),
         }
         self.write_all(&rows)?;
         Ok(secret_hex)
+    }
+
+    pub(super) fn rotate_refresh(
+        &self,
+        id: &str,
+        token: &str,
+        next: &str,
+        ttl: u64,
+    ) -> Result<(), VynkorError> {
+        let denied = || VynkorError::PermissionDenied("invalid or expired session".into());
+        if token.len() != 64 {
+            return Err(denied());
+        }
+        let _guard = self.lock_writes()?;
+        let mut rows = self.read_all()?;
+        let now = now_secs();
+        let row = rows
+            .iter_mut()
+            .find(|r| r.device_id == id)
+            .ok_or_else(denied)?;
+        if row.status(now) != DeviceStatus::Active
+            || row.refresh_hash != Some(Sha256::digest(token).into())
+            || self.unseal(&row.secret_enc).is_err()
+        {
+            return Err(denied());
+        }
+        row.refresh_hash = Some(Sha256::digest(next).into());
+        row.expires_at = now + ttl;
+        self.write_all(&rows)
     }
 
     pub fn get(&self, device_id: &str) -> Result<Option<(DeviceRecord, String)>, VynkorError> {
@@ -272,11 +327,14 @@ impl DeviceStore {
     }
 
     pub fn set_revoked(&self, device_id: &str, revoked: bool) -> Result<bool, VynkorError> {
-        let _guard = self.lock_writes();
+        let _guard = self.lock_writes()?;
         let mut rows = self.read_all()?;
         let mut changed = false;
         for row in rows.iter_mut().filter(|r| r.device_id == device_id) {
             row.revoked = revoked;
+            if revoked {
+                row.refresh_hash = None;
+            }
             changed = true;
         }
         if changed {
@@ -292,7 +350,7 @@ impl DeviceStore {
 
     /// Replace a device's grants. `false` = no such device.
     pub fn set_grants(&self, device_id: &str, new: &Grants) -> Result<bool, VynkorError> {
-        let _guard = self.lock_writes();
+        let _guard = self.lock_writes()?;
         let mut rows = self.read_all()?;
         let mut changed = false;
         for row in rows.iter_mut().filter(|r| r.device_id == device_id) {
@@ -306,7 +364,7 @@ impl DeviceStore {
     }
 
     pub fn remove(&self, device_id: &str) -> Result<bool, VynkorError> {
-        let _guard = self.lock_writes();
+        let _guard = self.lock_writes()?;
         let mut rows = self.read_all()?;
         let before = rows.len();
         rows.retain(|r| r.device_id != device_id);
