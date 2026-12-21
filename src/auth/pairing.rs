@@ -226,6 +226,41 @@ impl PairingService {
     /// Trade a ticket for a fresh per-device credential. The ticket is burned
     /// before anything is minted, so a failure afterwards fails closed.
     pub fn consume(&self, ticket: &str) -> Result<PairPayload, VynkorError> {
+        self.consume_session(ticket, None)
+    }
+    pub fn exchange(
+        &self,
+        ticket: &str,
+        renewable: bool,
+    ) -> Result<serde_json::Value, VynkorError> {
+        let refresh = renewable.then(super::device_store::random_device_secret_hex);
+        let mut value = serde_json::json!(self.consume_session(ticket, refresh.as_deref())?);
+        if let Some(token) = refresh {
+            value["refresh_token"] = token.into();
+            value["expires_in"] = 900.into();
+        }
+        Ok(value)
+    }
+    pub fn refresh(&self, id: &str, token: &str) -> Result<serde_json::Value, VynkorError> {
+        let next = super::device_store::random_device_secret_hex();
+        self.devices.rotate_refresh(id, token, &next, 90 * 86400)?;
+        let jwt = crate::auth::jwt::mint_device_token(
+            self.cfg.jwt_secret.as_bytes(),
+            id,
+            default_device_permissions(),
+            vec![],
+            900,
+            &self.cfg.audience,
+        )?;
+        Ok(
+            serde_json::json!({"device_id":id,"jwt_token":jwt,"refresh_token":next,"expires_in":900}),
+        )
+    }
+    fn consume_session(
+        &self,
+        ticket: &str,
+        refresh: Option<&str>,
+    ) -> Result<PairPayload, VynkorError> {
         let record = self.tickets.consume(ticket)?;
         let device_id = self.fresh_device_id()?;
         let name = record.name.unwrap_or_else(|| device_id.clone());
@@ -234,18 +269,27 @@ impl PairingService {
             None => Preset::User,
             Some(p) => p.parse::<Preset>().unwrap_or(Preset::Guest),
         };
-        let device_secret = self.devices.issue(
+        let device_secret = self.devices.issue_session(
             &device_id,
             &name,
-            self.cfg.device_ttl_secs,
+            if refresh.is_some() {
+                90 * 86400
+            } else {
+                self.cfg.device_ttl_secs
+            },
             Some(&preset.grants()),
+            refresh,
         )?;
         let jwt_token = crate::auth::jwt::mint_device_token(
             self.cfg.jwt_secret.as_bytes(),
             &device_id,
             default_device_permissions(),
             vec![],
-            self.cfg.device_ttl_secs,
+            if refresh.is_some() {
+                900
+            } else {
+                self.cfg.device_ttl_secs
+            },
             &self.cfg.audience,
         )?;
         tracing::info!(device_id = %device_id, "paired device via ticket");
