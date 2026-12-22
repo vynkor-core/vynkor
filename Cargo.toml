@@ -104,7 +104,7 @@ rcgen = "0.14"
 # UTF-8 / SVG) — not used by the `vyn` lib/bin, see the vyn-pair [[bin]] above
 qrcode = "0.15"
 # base64url-encodes the pair payload for the vynkor://pair link (used by `vyn`)
-base64 = "0.22"
+base64 = "0.23"
 
 # E-01: device credential store — AES-256-GCM at rest under a key derived from
 # jwt_secret (HKDF); hkdf/sha2 declared directly, not via vynkor-wire
