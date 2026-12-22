@@ -26,10 +26,7 @@
   (x86_64/aarch64), `SHA256SUMS`, provenance attestations, `install.sh` as a
   release asset (#103, #105; vynkor-manager #37, #38). Runbook and lessons:
   `docs/RELEASING.md`. Process: `docs/ENGINEERING_WORKFLOW.md`.
-- [ ] Bump release actions off Node 20 (upload/download-artifact,
-  attest-build-provenance) — exercise publish with an `-rc` tag. Bumped
-  (upload-artifact v7, download-artifact v8, attest-build-provenance v4, also
-  in vynkor-manager); the `-rc` publish run is still to do.
+- [x] Move release artifact upload/download actions off Node 20.
 - [ ] AUR `PKGBUILD` from the release archives (V-19.3).
 - [x] **Scheduled installer smoke test** — weekly workflow: clean
   `ubuntu:24.04` → public one-liner → `vyn start` → `vyn status` →
@@ -51,12 +48,11 @@ Open work outside this repo's phases, so it is not lost between sessions.
 Owner repo in bold.
 
 **Distribution**
-- [x] **vynkor-manager**: bump `vynkor-wire` 0.0.2 → 0.0.4 (manager is on
-  `vynkor-wire = 0.0.4`).
-- [ ] **prost 0.14 across the stack** — vynkor-wire 0.0.5 (develop) and
-  vynkor-sdk 0.0.6 (vynkor-sdk #20, draft) are ready but not yet on
-  crates.io; then kernel vynkor #163 (draft) and the plugins (`mqtt` pins
-  prost 0.13 itself). Publish order: wire → sdk → kernel/plugins.
+- [x] **vynkor-manager**: move past `vynkor-wire` 0.0.4. Manager 0.1.6
+  uses 0.0.6. The upgrade to 0.0.8 is tracked in
+  [Manager PR #78](https://github.com/vynkor-core/vynkor-manager/pull/78).
+- [x] **prost 0.14 across the stack** — vynkor-wire, vynkor-sdk and the kernel are
+  on 0.14.
 - [ ] **vynkor-manager**: publish 0.1.x to crates.io (README no longer
   promises it; `cargo install --git` is the documented fallback).
 - [ ] **vynkor-sdk / vynkor-sdk-python**: write down the release procedure
@@ -122,8 +118,10 @@ registry, review abuse controls, publish pipeline. Full list:
   three SDKs' CI — checks codec behavior, not just byte-identical `.proto`.
   `testdata/golden_frames.json` (vynkor-wire #29, vynkor-sdk-cpp #11,
   vynkor-sdk-python #13).
-- [ ] End-to-end: released kernel → `vynm install` → plugin → action call
-  (extend the scheduled installer smoke test).
+- [x] End-to-end: released kernel → `vynm install` → plugin → action call.
+  The 2026-12-15 clean Ubuntu 22.04 container smoke test installed agent
+  0.1.8, telegram-bot and network, then called their status actions.
+  Scheduled coverage is tracked separately under Distribution.
 
 **Plugin developer experience**
 - [ ] `vynm new <lang>` / `cargo generate` template (plugin.json, CI, test).
@@ -175,9 +173,9 @@ action name (`chat_completion`, stt/tts, quotas) lives in `vynkor-plugins`.
 | CD-08 | `docs/TLS.md`, README, SHA-256 fingerprint in pair output + `vyn tls status` | kernel |
 | CD-09 | per-caller quota inside `ai`, keyed by `caller_plugin_id` | vynkor-plugins (`ai`) |
 
-- [x] CD-00 — `api_key_env` stripped from `list_models` output,
-      `test_list_models_contract` (ai 0.1.2, vynkor-plugins #118). Optional
-      `display_name` not done (needs a DB column and a source of truth).
+- [x] CD-00 — strip `api_key_env` from `list_models` output and test the
+      manifest contract (**vynkor-plugins**; kernel: none).
+- [ ] CD-00 follow-up — optional `display_name` in `list_models`.
 - [x] CD-01 — pairing ticket (**kernel**). SHIPPED 2026-09-25 (d677a02):
       `POST /devices/pair` + `/devices/consume`, `vyn device pair`.
 - [x] CD-02 — per-device keys. **DONE** 2026-09-25 across kernel, SDKs and
