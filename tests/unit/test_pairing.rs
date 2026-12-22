@@ -378,3 +378,46 @@ fn sweep_keeps_recently_expired_rows_so_they_still_report_gone() {
         Err(VynkorError::Ticket(TicketRejection::Expired))
     ));
 }
+
+#[tokio::test]
+async fn renewable_device_rotates_once_and_respects_revocation() {
+    let dir = tempfile::tempdir().unwrap();
+    let svc = service(dir.path());
+    let ticket = svc
+        .create_ticket(
+            PairRequest {
+                host: Some("10.0.0.5".into()),
+                ..Default::default()
+            },
+            None,
+        )
+        .unwrap()
+        .ticket;
+    let app = router(svc.clone());
+    let path = "/devices/consume";
+    let (status, first) = post(
+        &app,
+        path,
+        None,
+        serde_json::json!({"ticket":ticket,"renewable":true}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(first["expires_in"], 900);
+    let id = first["device_id"].as_str().unwrap();
+    let token = first["refresh_token"].as_str().unwrap();
+    assert!(!std::fs::read_to_string(dir.path().join("devices.json"))
+        .unwrap()
+        .contains(token));
+    let body = serde_json::json!({"device_id":id,"refresh_token":token});
+    let (status, next) = post(&app, path, None, body.clone()).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_ne!(next["refresh_token"], token);
+    assert!(next.get("device_secret").is_none());
+    assert!(svc.refresh(id, token).is_err());
+    let store = DeviceStore::new(dir.path(), SECRET);
+    assert!(store.set_revoked(id, true).unwrap());
+    assert!(svc
+        .refresh(id, next["refresh_token"].as_str().unwrap())
+        .is_err());
+}

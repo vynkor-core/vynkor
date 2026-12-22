@@ -90,9 +90,9 @@ impl EventStore {
         // strict UID ownership to work in sandboxed test environments.
         #[cfg(unix)]
         {
-            use std::os::linux::fs::MetadataExt;
+            use std::os::unix::fs::PermissionsExt;
             let meta = std::fs::metadata(data_dir)?;
-            let mode = meta.st_mode() & 0o777;
+            let mode = meta.permissions().mode() & 0o777;
             if mode & 0o002 != 0 {
                 anyhow::bail!(
                     "data_dir {} is world-writable (mode {:o}), refusing — event store is forgeable",
