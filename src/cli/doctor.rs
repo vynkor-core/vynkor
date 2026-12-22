@@ -388,7 +388,16 @@ pub fn check_config(cfg: &Config) -> Vec<Finding> {
     }
     if let Ok(pid) = std::fs::read_to_string(&cfg.pid_file) {
         if let Ok(pid) = pid.trim().parse::<u32>() {
-            if !Path::new(&format!("/proc/{pid}")).exists() {
+            let gone = i32::try_from(pid)
+                .ok()
+                .filter(|pid| *pid > 0)
+                .is_none_or(|pid| {
+                    matches!(
+                        nix::sys::signal::kill(nix::unistd::Pid::from_raw(pid), None),
+                        Err(nix::errno::Errno::ESRCH)
+                    )
+                });
+            if gone {
                 out.push(f(
                     Level::Warn,
                     "kernel",
