@@ -14,11 +14,12 @@ vynm `v0.1.0`).
 |---|---|---|---|
 | `vyn`, `vyn-pair` | vynkor | tag `vX.Y.Z` | GitHub Release: `vyn-<target>.tar.gz`, `install.sh`, `SHA256SUMS` + provenance attestations |
 | `vynm` | vynkor-manager | tag `vX.Y.Z` | GitHub Release: `vynm-<target>.tar.gz`, `SHA256SUMS` + attestations |
-| plugins | vynkor-plugins | tag `<slug>-vX.Y.Z` | signed zip → `dist/` + `registry.json` commit + GitHub Release (INF-01, see that repo's `release.yml`) |
+| plugins | vynkor-plugins | tag `<slug>-vX.Y.Z` or `gh workflow run release.yml`, then `scripts/sign-and-publish.sh` on the maintainer machine | CI builds unsigned zips; the script signs them, uploads to `dl.vynkor.win` and opens the registry PR (that repo's `docs/RELEASING.md`) |
+| Android app | vynkor-client-android | manual: `:app:assembleRelease`, then `scripts/publish-r2.sh` | signed APKs and `latest.json` on `dl.vynkor.win/android/`; installed apps update themselves (that repo's README, "Release") |
 | `vynkor-wire` | vynkor-wire | manual `cargo publish` | crates.io — steps in its README, "Releasing a new version" |
 | `vynkor-sdk` (Rust) | vynkor-sdk | manual `cargo publish` | crates.io — no written procedure yet |
 | `vynkor-sdk` (Python) | vynkor-sdk-python | manual | PyPI — no written procedure yet |
-| website + `/api` | vynkor-web | `npm run deploy` in `worker/` (not live yet) | Cloudflare Worker + D1 |
+| website + `/api` | vynkor-web, vynkor-cloud | manual: `vynkor-cloud/deploy/deploy.sh` | vynkor.win, served by vynkor-cloud (that repo's `docs/DEPLOY.md`) |
 
 Targets for both binaries: `x86_64-unknown-linux-musl`,
 `aarch64-unknown-linux-musl` — static, stripped, built on native GitHub
