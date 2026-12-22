@@ -5,7 +5,9 @@ use crate::ipc::framing::build_frame;
 #[cfg(target_os = "linux")]
 use crate::plugins::metrics::proc_resource_usage;
 use crate::proto::vynkor::{envelope, Envelope, Event, Ping};
-use metrics::{counter, gauge};
+use metrics::counter;
+#[cfg(target_os = "linux")]
+use metrics::gauge;
 use prost::Message;
 use std::time::{SystemTime, UNIX_EPOCH};
 use tracing::{info, warn};

@@ -1,5 +1,8 @@
+#[cfg(target_os = "linux")]
 use std::io;
-use std::path::{Path, PathBuf};
+#[cfg(target_os = "linux")]
+use std::path::Path;
+use std::path::PathBuf;
 #[cfg(target_os = "linux")]
 use tracing::{info, warn};
 
@@ -45,8 +48,11 @@ pub struct FsRestriction {
     pub writable_paths: Vec<PathBuf>,
 }
 
+#[cfg(target_os = "linux")]
 const MAX_FS_ACCESS_ENV: &str = "VYN_MAX_FS_ACCESS";
+#[cfg(target_os = "linux")]
 const RO_PATHS_ENV: &str = "VYN_RO_PATHS";
+#[cfg(target_os = "linux")]
 const RW_PATHS_ENV: &str = "VYN_RW_PATHS";
 /// Path list separator inside the env vars. Unit separator cannot appear in a
 /// path, unlike `:`.
@@ -177,6 +183,7 @@ pub fn apply(
 
 /// Whether a kernel with Landlock ABI `abi` knows `LANDLOCK_ACCESS_FS_RESOLVE_UNIX`
 /// (introduced with ABI v9).
+#[cfg(target_os = "linux")]
 fn socket_rule_supported(abi: i32) -> bool {
     abi >= 9
 }
@@ -257,6 +264,7 @@ fn landlock_err<E: std::fmt::Display>(e: E) -> io::Error {
     io::Error::other(e.to_string())
 }
 
+#[cfg(target_os = "linux")]
 fn parse_paths_env(name: &str) -> Vec<PathBuf> {
     std::env::var(name)
         .map(|v| {
