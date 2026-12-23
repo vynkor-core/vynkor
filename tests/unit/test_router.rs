@@ -1782,7 +1782,7 @@ async fn router_accepts_device_scoped_jwt() {
 
     let env = Envelope {
         payload: Some(envelope::Payload::PluginRegister(PluginRegister {
-            plugin_id: "geo".to_string(),
+            plugin_id: "phone-7f3a.geo".to_string(),
             version: "1.0.0".to_string(),
             manifest: Some(dummy_manifest()),
             jwt_token: token,
@@ -1802,11 +1802,14 @@ async fn router_accepts_device_scoped_jwt() {
     let ack_env = decode_envelope(&frame);
     match ack_env.payload {
         Some(envelope::Payload::PluginRegisterAck(PluginRegisterAck { accepted, .. })) => {
-            assert!(accepted, "device-scoped token must authorize its plugins");
+            assert!(
+                accepted,
+                "device-scoped token must authorize the device's own ids"
+            );
         }
         other => panic!("expected PluginRegisterAck, got {:?}", other),
     }
-    let entry = reg.get("geo").expect("plugin must exist");
+    let entry = reg.get("phone-7f3a.geo").expect("plugin must exist");
     assert_eq!(
         entry.manifest.permissions,
         vec!["PERMISSION_IPC_SEND".to_string()],

@@ -12,6 +12,7 @@
 //! rare events, and re-reading makes `vyn device revoke` from a separate CLI
 //! process take effect on a running kernel with zero IPC.
 
+use std::collections::BTreeMap;
 use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -27,6 +28,8 @@ use crate::auth::grants::{self, Grants, Preset};
 use crate::utils::errors::VynkorError;
 
 const STORE_FILE: &str = "devices.json";
+/// Removed ids until their last credential expires: `{device_id: expires_at}`.
+const REMOVED_FILE: &str = "devices.removed.json";
 const HKDF_SALT: &[u8] = b"vynkor-device-store-v1";
 const HKDF_INFO: &[u8] = b"aes-256-gcm-key";
 const SECRET_AAD: &[u8] = b"vynkor-device-secret";
@@ -263,6 +266,11 @@ impl DeviceStore {
             }),
         }
         self.write_all(&rows)?;
+        // the id has a row again, which judges it from here on
+        let mut removed = self.read_removed()?;
+        if removed.remove(device_id).is_some() {
+            self.write_removed(&removed)?;
+        }
         Ok(secret_hex)
     }
 
@@ -366,13 +374,46 @@ impl DeviceStore {
     pub fn remove(&self, device_id: &str) -> Result<bool, VynkorError> {
         let _guard = self.lock_writes()?;
         let mut rows = self.read_all()?;
-        let before = rows.len();
-        rows.retain(|r| r.device_id != device_id);
-        if rows.len() != before {
-            self.write_all(&rows)?;
-            return Ok(true);
+        let Some(at) = rows.iter().position(|r| r.device_id == device_id) else {
+            return Ok(false);
+        };
+        let row = rows.remove(at);
+        // before the row goes: a crash in between must not leave a JWT that
+        // looks like it never belonged to a device
+        let mut removed = self.read_removed()?;
+        let now = now_secs();
+        removed.retain(|_, expires_at| *expires_at > now);
+        removed.insert(row.device_id, row.expires_at);
+        self.write_removed(&removed)?;
+        self.write_all(&rows)?;
+        Ok(true)
+    }
+
+    /// `device_id` was removed and a JWT minted for it may still be valid.
+    /// Without this a removed device's token reads as a plain, non-device one.
+    pub fn was_removed(&self, device_id: &str) -> Result<bool, VynkorError> {
+        Ok(self
+            .read_removed()?
+            .get(device_id)
+            .is_some_and(|expires_at| *expires_at > now_secs()))
+    }
+
+    fn removed_path(&self) -> PathBuf {
+        self.path.with_file_name(REMOVED_FILE)
+    }
+
+    fn read_removed(&self) -> Result<BTreeMap<String, u64>, VynkorError> {
+        match fs::read_to_string(self.removed_path()) {
+            Ok(raw) => serde_json::from_str(&raw).map_err(|e| VynkorError::Internal(e.to_string())),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(BTreeMap::new()),
+            Err(e) => Err(VynkorError::Io(e)),
         }
-        Ok(false)
+    }
+
+    fn write_removed(&self, removed: &BTreeMap<String, u64>) -> Result<(), VynkorError> {
+        let json =
+            serde_json::to_string(removed).map_err(|e| VynkorError::Internal(e.to_string()))?;
+        write_private_atomic(&self.removed_path(), json.as_bytes())
     }
 
     /// The gate used by registration and WS upgrade: `Ok(Some(secret))` only
