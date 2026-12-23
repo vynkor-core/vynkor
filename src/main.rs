@@ -144,7 +144,8 @@ async fn run_kernel(cli: Cli) -> Result<()> {
             if is_running(&cfg.pid_file)? {
                 let pid = read_pid(&cfg.pid_file)?;
                 println!("vynkor is running (PID: {})", pid);
-                let token = token.or_else(|| std::env::var("VYN_JWT_TOKEN").ok());
+                let token =
+                    vynkor::cli::api_token(token, std::env::var("VYN_JWT_TOKEN").ok(), &cfg)?;
                 let cert_path = vynkor::utils::config::effective_tls_cert_path(&cfg);
                 match plugin::list_plugins(
                     cfg.port,

@@ -5,6 +5,7 @@ mod sdk_harness;
 mod test_audio_stream_permission;
 mod test_autoload;
 mod test_bridge_events;
+mod test_cli_status;
 mod test_device_keys_ws;
 mod test_disconnect;
 mod test_embed;
