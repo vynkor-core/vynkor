@@ -387,6 +387,7 @@ mod tests {
             restart_policy: RestartPolicy::Never,
             grace_seconds: 5,
             sandbox: true,
+            ..Default::default()
         };
         if config.sandbox {
             tracing::warn!(

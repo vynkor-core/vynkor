@@ -1,5 +1,9 @@
+#[cfg(target_os = "linux")]
 use std::io;
-use std::path::{Path, PathBuf};
+use std::path::Path;
+#[cfg(target_os = "linux")]
+use std::path::PathBuf;
+#[cfg(target_os = "linux")]
 use tracing::{info, trace, warn};
 
 /// Default cap on child process count when a plugin doesn't configure
@@ -354,7 +358,8 @@ fn sanitize_plugin_id(plugin_id: &str) -> String {
     out
 }
 
-#[cfg(test)]
+// cgroups and rlimits: nothing here runs elsewhere
+#[cfg(all(test, target_os = "linux"))]
 mod tests {
 
     #[test]
