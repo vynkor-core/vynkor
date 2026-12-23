@@ -9,17 +9,10 @@ use tracing::{info, trace, warn};
 /// Default cap on child process count when a plugin doesn't configure
 /// `max_procs`.
 ///
-/// The cap is enforced one of two ways. With a writable cgroup v2 subtree
-/// (R9-01) the budget is `pids.max` on the plugin's own cgroup — it counts
-/// only tasks inside that cgroup, so the plugin is isolated from other
-/// processes of the same uid. Without one the fallback is RLIMIT_NPROC,
-/// which is checked at every fork/clone against the number of threads the
-/// calling process's **real uid** owns system-wide: a cap below that
-/// baseline (a desktop session routinely runs hundreds of threads) makes
-/// every thread the plugin spawns fail with EAGAIN and the plugin dies
-/// instantly. 1024 still bounds a runaway plugin while surviving ordinary
-/// session baselines; operators on heavily loaded machines can raise it
-/// per-plugin via `max_procs`.
+/// The cap is `pids.max` on the plugin's own cgroup v2 scope (R9-01): it
+/// counts only tasks inside that cgroup, so the plugin is isolated from other
+/// processes of the same uid. Without a writable subtree there is no cap, see
+/// `apply_resource_limits`. Operators can change it per plugin (`max_procs`).
 pub const DEFAULT_MAX_PROCS: u64 = 1024;
 /// Default cap on virtual memory in MiB (RLIMIT_AS) when a plugin doesn't
 /// configure `max_vmem_mb`. 0 = unlimited (RLIM_INFINITY). Raised from 512
@@ -117,16 +110,15 @@ pub fn sandbox_pre_exec(
     apply_resource_limits(max_procs, max_vmem_mb, pids_cgroup)
 }
 
-/// Apply per-process resource limits (RLIMIT_NPROC, RLIMIT_AS). Applied to
+/// Apply per-process resource limits (pids cgroup, RLIMIT_AS). Applied to
 /// every spawned plugin regardless of `sandbox` (AUDIT M-03) — sandboxing is
 /// namespace isolation, a separate concern from resource caps.
 ///
-/// When `pids_cgroup` is Some, the process-count budget is enforced by the
-/// cgroup's `pids.max` (R9-01) instead of RLIMIT_NPROC: the cgroup counts
-/// only the plugin's own tasks, so a thread storm in one plugin — or in the
-/// desktop session — no longer starves another plugin of its `max_procs`
-/// budget. RLIMIT_NPROC remains as a fallback if the join fails, so the cap
-/// is never silently dropped.
+/// The process-count budget is the cgroup's `pids.max` (R9-01), which counts
+/// only the plugin's own tasks. Without a cgroup there is no process cap:
+/// RLIMIT_NPROC counts every thread of the uid, so on a desktop session it
+/// failed plugin thread spawns with EAGAIN and was dropped on purpose. The
+/// parent warns whenever a plugin runs uncapped.
 #[cfg(target_os = "linux")]
 pub fn apply_resource_limits(
     max_procs: u64,
@@ -158,8 +150,8 @@ pub fn apply_resource_limits(
 /// Prepare a per-plugin cgroup v2 `pids` scope: `vyn/<plugin_id>` under
 /// the delegated subtree, with `pids.max = max_procs`. Returns the scope dir
 /// on success; None (with a warning) when cgroup v2 is unavailable or no
-/// writable subtree exposes the `pids` controller — the caller falls back to
-/// RLIMIT_NPROC.
+/// writable subtree exposes the `pids` controller — the plugin then runs
+/// without a process cap (see `apply_resource_limits`).
 ///
 /// The delegated root is found by probing ancestors from the cgroup mount
 /// root downward: the first cgroup whose `cgroup.subtree_control` enables
@@ -175,7 +167,7 @@ pub fn apply_resource_limits(
 pub fn prepare_pids_cgroup(plugin_id: &str, max_procs: u64) -> Option<PathBuf> {
     let mount = PathBuf::from("/sys/fs/cgroup");
     if !mount.join("cgroup.controllers").is_file() {
-        warn!(plugin_id = %plugin_id, "cgroup v2 not available — falling back to RLIMIT_NPROC");
+        warn!(plugin_id = %plugin_id, "cgroup v2 not available — max_procs is not enforced");
         return None;
     }
     let self_cgroup = cgroup_relative_path()?;
@@ -244,7 +236,7 @@ pub fn prepare_pids_cgroup(plugin_id: &str, max_procs: u64) -> Option<PathBuf> {
     }
     warn!(
         plugin_id = %plugin_id,
-        "no writable cgroup v2 subtree with the pids controller — falling back to RLIMIT_NPROC"
+        "no writable cgroup v2 subtree with the pids controller — max_procs is not enforced"
     );
     None
 }
