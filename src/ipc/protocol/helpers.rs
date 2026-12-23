@@ -44,6 +44,9 @@ pub(crate) fn kernel_message_id() -> String {
 /// payloads that aren't envelopes (e.g. `FLAG_RAW_BINARY` audio chunks) simply
 /// log an empty id.
 pub(crate) fn envelope_message_id(frame: &Frame) -> String {
+    if !tracing::enabled!(tracing::Level::DEBUG) {
+        return String::new();
+    }
     Envelope::decode(frame.payload.as_ref())
         .map(|env| env.message_id)
         .unwrap_or_default()
@@ -455,6 +458,26 @@ fn is_plugin_slug(s: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The id is only ever logged at debug; decoding every frame for it while
+    /// debug is off is work nobody sees.
+    #[test]
+    fn message_id_is_decoded_only_when_debug_logging_is_on() {
+        let env = Envelope {
+            message_id: "m-1".to_string(),
+            ..Default::default()
+        };
+        let frame = crate::ipc::framing::build_frame("kernel", 0, env.encode_to_vec());
+        let at = |level: tracing::Level| {
+            let sub = tracing_subscriber::fmt()
+                .with_max_level(level)
+                .with_writer(std::io::sink)
+                .finish();
+            tracing::subscriber::with_default(sub, || envelope_message_id(&frame))
+        };
+        assert_eq!(at(tracing::Level::DEBUG), "m-1");
+        assert_eq!(at(tracing::Level::INFO), "");
+    }
 
     #[test]
     fn device_caller_scopes_claims_under_the_device() {

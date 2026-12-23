@@ -35,8 +35,8 @@ pub struct PluginDef {
     /// Seconds to wait after SIGTERM before SIGKILL on shutdown. 0 = default (5s).
     #[serde(default)]
     pub grace_seconds: u32,
-    /// RLIMIT_NPROC cap. Unset = `runner::DEFAULT_MAX_PROCS`. Applied to
-    /// every plugin, not just sandboxed ones.
+    /// Process cap (cgroup `pids.max`). Unset = `runner::DEFAULT_MAX_PROCS`.
+    /// Applied to every plugin, not just sandboxed ones.
     #[serde(default)]
     pub max_procs: Option<u64>,
     /// RLIMIT_AS cap in MiB. Unset = `runner::DEFAULT_MAX_VMEM_MB` (2048).

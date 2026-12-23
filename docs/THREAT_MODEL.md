@@ -78,14 +78,16 @@ OS process and speaks the frame protocol like any other plugin.
 Denied by:
 
 - Sandbox: private user/network/PID/mount namespaces via the `vyn __shim`,
-  RLIMIT caps (`NPROC=1024`, `AS=512MiB`), Landlock `max_fs_access`, and a
+  a process cap (cgroup `pids.max`, 1024 by default) and a memory cap
+  (`RLIMIT_AS`, 2048 MiB by default), Landlock `max_fs_access`, and a
   seccomp denylist (ptrace, bpf, keyrings, module loading, mount-escape,
   `open_by_handle_at`, ...). A violation kills the plugin (`SIGSYS`); a plugin
   that cannot be restricted is killed, never run unrestricted.
   `sandbox_network: true` drops only the network namespace, for plugins
   declaring `PERMISSION_NETWORK` that must open their own sockets; it is the
   alternative to running them with `sandbox: false`, which drops everything
-  above.
+  above. The process cap needs a writable cgroup v2 subtree with the `pids`
+  controller; without one the kernel warns and the plugin runs uncapped.
 - Permissions default-deny + `ipc_targets` allowlist: it reaches only
   explicitly named targets.
 - Event subscriptions are allowlisted for config-declared plugins: plugin.json
@@ -94,8 +96,8 @@ Denied by:
   events, e.g. incoming chat messages) unless the operator granted it.
 - Same-user IPC (D-03): cross-user sends denied.
 - Frame MAC: it cannot forge frames under another plugin's identity.
-- Zero-parse routing: the kernel never deserializes payloads to route, and no
-  plugin sees another plugin's frame contents.
+- Routing by frame header: the target comes from the header, not the payload,
+  and no plugin sees another plugin's frame contents.
 - Registry/event-store writes are kernel-side; a plugin cannot corrupt them
   from the wire.
 
