@@ -365,6 +365,45 @@ pub fn userns_available(root: &Path) -> Option<bool> {
     }
 }
 
+/// Ubuntu 23.10 and newer let any program make a user namespace and then refuse it
+/// everything inside, unless an AppArmor profile names the program. Returns the command
+/// that adds one for `exe` when this process is held back that way.
+pub fn apparmor_block(root: &Path, exe: &Path) -> Option<String> {
+    let read = |p: &str| std::fs::read_to_string(root.join(p)).unwrap_or_default();
+    if read("proc/sys/kernel/apparmor_restrict_unprivileged_userns").trim() != "1"
+        || read("proc/self/attr/current").trim() != "unconfined"
+    {
+        return None;
+    }
+    Some(format!(
+        "printf 'abi <abi/4.0>,\\ninclude <tunables/global>\\nprofile vynkor-vyn \"{}\" flags=(unconfined) {{\\n  userns,\\n}}\\n' | sudo tee /etc/apparmor.d/vynkor-vyn >/dev/null && sudo apparmor_parser -r /etc/apparmor.d/vynkor-vyn",
+        exe.display()
+    ))
+}
+
+/// Sandboxed plugins that open their own connections and have no network to open them on:
+/// the network permission, no `network` plugin to ask, and no `sandbox_network: true`.
+/// `vynm` before 0.1.7 left every networked plugin like this.
+fn cut_off_plugins(defs: &[PluginDef]) -> Vec<String> {
+    use crate::plugins::loader::{declares_network, read_raw_manifest};
+    defs.iter()
+        .filter(|d| d.sandbox && !d.sandbox_network)
+        .filter(|d| {
+            read_raw_manifest(d).is_some_and(|m| {
+                let asks_network = ["requires", "uses"].iter().any(|key| {
+                    m[*key].as_array().is_some_and(|l| {
+                        l.iter()
+                            .filter_map(|v| v.as_str())
+                            .any(|v| v.split('@').next() == Some("network"))
+                    })
+                });
+                declares_network(&m) && !asks_network
+            })
+        })
+        .map(|d| d.id.clone())
+        .collect()
+}
+
 pub fn check_config(cfg: &Config) -> Vec<Finding> {
     let mut out = vec![f(
         Level::Ok,
@@ -450,6 +489,27 @@ pub fn check_config(cfg: &Config) -> Vec<Finding> {
             "sandbox",
             "a plugin has sandbox: true but this host does not allow unprivileged user namespaces",
         ));
+    }
+    if cfg.plugins.iter().any(|p| p.sandbox) {
+        let exe = std::env::current_exe().unwrap_or_else(|_| PathBuf::from("vyn"));
+        if let Some(fix) = apparmor_block(Path::new("/"), &exe) {
+            out.push(f(
+                Level::Fail,
+                "sandbox",
+                format!(
+                    "AppArmor on this system keeps vyn from sandboxing plugins, so none of them starts. Run once, then `vyn restart`:\n    {fix}"
+                ),
+            ));
+        }
+        for id in cut_off_plugins(&cfg.plugins) {
+            out.push(f(
+                Level::Fail,
+                &id,
+                format!(
+                    "it connects to the internet itself and its sandbox has no network: add `sandbox_network: true` to plugins.d/{id}.yaml"
+                ),
+            ));
+        }
     }
     out
 }
@@ -625,6 +685,68 @@ mod tests {
         .unwrap();
         assert_eq!(userns_available(root.path()), Some(false));
     }
+
+    /// Ubuntu 23.10 and newer: a namespace can be made and is useless without a profile.
+    #[test]
+    fn apparmor_that_blocks_the_sandbox_is_named_with_the_command_that_fixes_it() {
+        let root = tempfile::tempdir().unwrap();
+        let put = |p: &str, v: &str| {
+            let p = root.path().join(p);
+            std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+            std::fs::write(p, v).unwrap();
+        };
+        let exe = Path::new("/home/u/.local/bin/vyn");
+        put("proc/self/attr/current", "unconfined\n");
+        assert_eq!(
+            apparmor_block(root.path(), exe),
+            None,
+            "no such setting here"
+        );
+        put(
+            "proc/sys/kernel/apparmor_restrict_unprivileged_userns",
+            "0\n",
+        );
+        assert_eq!(apparmor_block(root.path(), exe), None, "switched off");
+        put(
+            "proc/sys/kernel/apparmor_restrict_unprivileged_userns",
+            "1\n",
+        );
+        let fix = apparmor_block(root.path(), exe).expect("blocked");
+        assert!(
+            fix.contains("profile vynkor-vyn \"/home/u/.local/bin/vyn\""),
+            "{fix}"
+        );
+        assert!(fix.contains("sudo apparmor_parser -r /etc/apparmor.d/vynkor-vyn"));
+        // with the profile loaded the process runs under its name
+        put("proc/self/attr/current", "vynkor-vyn (unconfined)\n");
+        assert_eq!(apparmor_block(root.path(), exe), None);
+    }
+
+    #[test]
+    fn a_networked_plugin_in_an_empty_network_is_found() {
+        let dir = tempfile::tempdir().unwrap();
+        let plugin = |id: &str, manifest: &str, network: bool| {
+            let d = dir.path().join(id);
+            std::fs::create_dir_all(&d).unwrap();
+            std::fs::write(d.join("plugin.json"), manifest).unwrap();
+            let mut p = def(id, d.join("bin").to_str().unwrap());
+            p.sandbox = true;
+            p.sandbox_network = network;
+            p
+        };
+        let m = |extra: &str| {
+            format!(
+                r#"{{"plugin_id":"x","version":"0.1.0","permissions":["network"],"binary":"bin","kernel_compatibility_range":{{"min":"0.1.0","max":"*"}},"files":["bin","plugin.json"]{extra}}}"#
+            )
+        };
+        let found = cut_off_plugins(&[
+            plugin("network", &m(""), false),
+            plugin("mqtt", &m(""), true),
+            plugin("weather", &m(r#","requires":["network"]"#), false),
+        ]);
+        assert_eq!(found, vec!["network".to_string()]);
+    }
+
     #[test]
     fn missing_requires_fail_and_missing_uses_warn() {
         let ms = vec![

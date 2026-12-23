@@ -74,12 +74,12 @@ All repos live in `vynkor-core`. The wire protocol in [`vynkor-wire`](https://gi
 ## Get started in 60 seconds
 
 ```bash
-curl -fsSL https://github.com/vynkor-core/vynkor/releases/latest/download/install.sh | bash
+curl -fsSL https://vynkor.win/install.sh | bash
+vynm install weather                           # a signed plugin, and `network`, which it needs
 vyn doctor                                     # preflight: config, plugins, collisions, sandbox
-vyn start --config ~/.config/vyn/config.yaml
+vyn start
 vyn status                                     # pid + every plugin's state
-vynm install ai network database               # signed plugins from the registry
-vyn call db_get '{"key":"greeting"}'          # call any plugin action, print its result
+vyn call weather_now '{"lat": 41.31, "lon": 69.28}'   # call any plugin action, print its result
 vyn device connect --name my-phone             # → QR, scan with the Android app
 ```
 
@@ -103,7 +103,7 @@ git clone https://github.com/vynkor-core/vynkor-manager && cd vynkor-manager
 cargo build --release                 # → target/release/vynm
 ```
 
-**Next:** open `vyn device list`, then from any plugin:
+**Next:** install `ai`, give it a key (its page on [vynkor.win](https://vynkor.win/plugins/ai) says how), then from any plugin:
 
 ```rust
 client.send_action("ai", "chat_completion", json!({ "prompt": "hello" })).await
