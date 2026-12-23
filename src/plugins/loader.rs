@@ -332,13 +332,17 @@ pub fn subscribable_events(def: &PluginDef) -> Vec<String> {
 }
 
 /// plugin.json lists `PERMISSION_NETWORK` among its permissions.
-fn declares_network(manifest: &serde_json::Value) -> bool {
-    manifest["permissions"]
-        .as_array()
-        .is_some_and(|p| p.iter().any(|v| v == "PERMISSION_NETWORK"))
+pub(crate) fn declares_network(manifest: &serde_json::Value) -> bool {
+    use crate::auth::permissions::resolve_permission;
+    use crate::proto::vynkor::PermissionType;
+    manifest["permissions"].as_array().is_some_and(|p| {
+        p.iter()
+            .filter_map(|v| v.as_str())
+            .any(|v| resolve_permission(v) == Some(PermissionType::PermissionNetwork))
+    })
 }
 
-fn read_raw_manifest(def: &PluginDef) -> Option<serde_json::Value> {
+pub(crate) fn read_raw_manifest(def: &PluginDef) -> Option<serde_json::Value> {
     let path = PathBuf::from(&def.binary).parent()?.join("plugin.json");
     serde_json::from_slice(&std::fs::read(path).ok()?).ok()
 }
@@ -479,5 +483,21 @@ mod tests {
             vec![("b".to_string(), "eager".to_string())]
         );
         assert!(action_collisions("lazy", &["a"], &declared).is_empty());
+    }
+
+    /// Manifests write a permission either way, and `network` itself writes the short one:
+    /// read strictly, `sandbox_network` was ignored for the plugin that needs it most.
+    #[test]
+    fn the_network_permission_counts_in_both_spellings() {
+        for p in ["PERMISSION_NETWORK", "network"] {
+            assert!(
+                declares_network(&serde_json::json!({"permissions": ["secrets", p]})),
+                "{p}"
+            );
+        }
+        assert!(!declares_network(
+            &serde_json::json!({"permissions": ["secrets"]})
+        ));
+        assert!(!declares_network(&serde_json::json!({})));
     }
 }

@@ -162,6 +162,9 @@ async fn run_kernel(cli: Cli) -> Result<()> {
                             vynkor::cli::health::collect(&cfg, &plugins).await
                         };
                         print!("\n{}", plugin::status_table(&plugins, &health));
+                        if plugins.iter().any(|p| p["state"] == "stopped") {
+                            println!("run `vyn doctor` to see why a plugin does not start");
+                        }
                     }
                     Err(e) => eprintln!("plugins: {e}"),
                 }
