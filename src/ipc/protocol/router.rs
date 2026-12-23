@@ -1594,12 +1594,29 @@ impl MessageRouter {
         }
         match resolved {
             Some(entry) => {
-                // for device caps via direct target with empty action (mux single-WS),
-                // create a pending so the ActionResponse can be routed back to the caller
-                // this mirrors the kernel-routed ActionRequest pending path
-                if let Ok(env) = Envelope::decode(msg.frame.payload.as_ref()) {
-                    if let Some(envelope::Payload::ActionRequest(req)) = env.payload {
+                // A directly addressed ActionRequest is rewritten, everything else
+                // is relayed byte for byte. caller_plugin_id is stamped from the
+                // authenticated sender as on the kernel-routed path: providers
+                // decide by it. For device caps with an empty action (mux
+                // single-WS) a pending entry routes the ActionResponse back, under
+                // a kernel-minted id: the sender's own could name, and overwrite,
+                // another caller's entry
+                let mut payload = msg.frame.payload.clone();
+                let mut crc32 = msg.frame.crc32;
+                let decoded = (msg.frame.flags & FLAG_RAW_BINARY == 0)
+                    .then(|| Envelope::decode(msg.frame.payload.as_ref()).ok())
+                    .flatten();
+                if let Some(mut env) = decoded {
+                    if let Some(envelope::Payload::ActionRequest(req)) = env.payload.as_mut() {
+                        req.caller_plugin_id = match registry.get_device(&sender_id) {
+                            Some(_) => DeviceCaller::new(&sender_id, &req.caller_plugin_id).scoped,
+                            None => sender_id.clone(),
+                        };
                         if req.action.is_empty() && plugin_id.contains('.') {
+                            let internal_id = format!(
+                                "kact-{}",
+                                ACTION_CORRELATION_SEQ.fetch_add(1, Ordering::Relaxed)
+                            );
                             let pending = PendingAction {
                                 requester_write_tx: msg.write_tx.clone(),
                                 original_action_id: req.action_id.clone(),
@@ -1610,8 +1627,11 @@ impl MessageRouter {
                                 session_accepted: false,
                                 last_activity: Instant::now(),
                             };
-                            registry.register_pending_action(req.action_id.clone(), pending);
+                            registry.register_pending_action(internal_id.clone(), pending);
+                            req.action_id = internal_id;
                         }
+                        payload = env.encode_to_vec().into();
+                        crc32 = crc32fast::hash(&payload);
                     }
                 }
                 // strip FLAG_MAC_PRESENT: the recipient's write_loop re-tags with its own
@@ -1620,10 +1640,10 @@ impl MessageRouter {
                 let frame = Frame {
                     magic: msg.frame.magic,
                     flags: msg.frame.flags & !crate::ipc::framing::FLAG_MAC_PRESENT,
-                    length: msg.frame.length,
+                    length: payload.len() as u32,
                     target: msg.frame.target,
-                    crc32: msg.frame.crc32,
-                    payload: msg.frame.payload.clone(),
+                    crc32,
+                    payload,
                     mac: None,
                 };
                 // non-blocking send: a slow/full target must not block the router
