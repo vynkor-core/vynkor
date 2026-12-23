@@ -10,7 +10,7 @@ use crate::auth::jwt::{JwtValidator, MIN_JWT_SECRET_BYTES};
 use crate::bridge::{Bridge, BridgeHandle, BridgeStatus};
 use crate::events::bus::{run_retry_worker, EventBus};
 use crate::events::store::EventStore;
-use crate::ipc::protocol::MessageRouter;
+use crate::ipc::protocol::{MessageRouter, RouterContext};
 use crate::ipc::server::UdsServer;
 use crate::plugins::lazy::{LazyStarter, ManagerStarter};
 use crate::plugins::loader::PluginLoader;
@@ -245,27 +245,30 @@ impl Kernel {
         let (lazy_tx, lazy_rx) = mpsc::channel(64);
         background_handles.push(tokio::spawn(MessageRouter::run_with_context(
             router_rx,
-            Arc::clone(&registry),
-            Arc::clone(&event_bus),
-            jwt_validator.clone(),
-            kernel_start,
-            config_path,
-            event_store.clone(),
-            mac_secret,
-            config.legacy_plugin_mac,
-            Some(plugin_defs.clone()),
-            config.ipc_rate_limit_rps,
-            config.action_caller_rate_limit_rps,
-            config.action_caller_max_concurrent,
-            config.action_timeout_ms,
-            config.max_conn_errors,
-            config.max_tracked_error_conns,
-            config.session_idle_timeout_secs,
-            config.prune_interval_secs,
-            device_store.clone(),
-            bridge_handle,
-            config.device_callers.clone().map(Arc::new),
-            Some(lazy_tx),
+            // every field by name: a new one must be decided here
+            RouterContext {
+                registry: Arc::clone(&registry),
+                event_bus: Arc::clone(&event_bus),
+                jwt_validator: jwt_validator.clone(),
+                start_time: kernel_start,
+                config_path,
+                event_store: event_store.clone(),
+                mac_secret,
+                legacy_plugin_mac: config.legacy_plugin_mac,
+                config_permissions: Some(plugin_defs.clone()),
+                ipc_rate_limit_rps: config.ipc_rate_limit_rps,
+                action_caller_rate_limit_rps: config.action_caller_rate_limit_rps,
+                action_caller_max_concurrent: config.action_caller_max_concurrent,
+                action_timeout_ms: config.action_timeout_ms,
+                max_conn_errors: config.max_conn_errors,
+                max_tracked_error_conns: config.max_tracked_error_conns,
+                session_idle_timeout_secs: config.session_idle_timeout_secs,
+                prune_interval_secs: config.prune_interval_secs,
+                device_store: device_store.clone(),
+                bridge: bridge_handle,
+                device_callers: config.device_callers.clone().map(Arc::new),
+                lazy_tx: Some(lazy_tx),
+            },
         )));
 
         // disconnect handler: unregister plugin + publish system.plugin_left

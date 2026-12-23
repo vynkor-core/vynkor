@@ -20,7 +20,7 @@ use vynkor::events::bus::EventBus;
 use vynkor::ipc::connection::Outbound;
 use vynkor::ipc::framing::Frame;
 use vynkor::ipc::messages::IncomingMessage;
-use vynkor::ipc::protocol::MessageRouter;
+use vynkor::ipc::protocol::{MessageRouter, RouterContext};
 use vynkor::plugins::registry::PluginRegistry;
 use vynkor::proto::vynkor::{
     envelope, Envelope, PluginManifest, PluginRegister, PluginRegisterAck,
@@ -102,27 +102,11 @@ fn spawn_router_with_store(
     let (tx, rx) = mpsc::channel::<IncomingMessage>(16);
     tokio::spawn(MessageRouter::run_with_context(
         rx,
-        Arc::new(PluginRegistry::new()),
-        Arc::new(EventBus::new()),
-        None,
-        std::time::Instant::now(),
-        None,
-        None,
-        mac_secret,
-        false, // legacy_plugin_mac
-        None,
-        None,
-        None,
-        None,
-        30_000,
-        16,
-        8192,
-        None,
-        60,
-        device_store,
-        None,
-        None, // device_callers
-        None, // lazy_tx
+        RouterContext {
+            mac_secret,
+            device_store,
+            ..RouterContext::new(Arc::new(PluginRegistry::new()), Arc::new(EventBus::new()))
+        },
     ));
     tx
 }
@@ -327,29 +311,14 @@ fn authenticated_fixture() -> DeviceFx {
     let bus = Arc::new(EventBus::new());
     tokio::spawn(MessageRouter::run_with_context(
         rx,
-        Arc::clone(&registry),
-        Arc::clone(&bus),
-        Some(Arc::new(vynkor::auth::jwt::JwtValidator::new(
-            MASTER.as_bytes(),
-        ))),
-        std::time::Instant::now(),
-        None,
-        None,
-        Some(Arc::new(MASTER.as_bytes().to_vec())),
-        false,
-        None,
-        None,
-        None,
-        None,
-        30_000,
-        16,
-        8192,
-        None,
-        60,
-        Some(Arc::clone(&store)),
-        None,
-        None,
-        None,
+        RouterContext {
+            jwt_validator: Some(Arc::new(vynkor::auth::jwt::JwtValidator::new(
+                MASTER.as_bytes(),
+            ))),
+            mac_secret: Some(Arc::new(MASTER.as_bytes().to_vec())),
+            device_store: Some(Arc::clone(&store)),
+            ..RouterContext::new(Arc::clone(&registry), Arc::clone(&bus))
+        },
     ));
     DeviceFx {
         router_tx,

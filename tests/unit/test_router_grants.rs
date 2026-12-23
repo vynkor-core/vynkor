@@ -13,7 +13,7 @@ use vynkor::events::bus::EventBus;
 use vynkor::ipc::connection::Outbound;
 use vynkor::ipc::framing::Frame;
 use vynkor::ipc::messages::IncomingMessage;
-use vynkor::ipc::protocol::MessageRouter;
+use vynkor::ipc::protocol::{MessageRouter, RouterContext};
 use vynkor::plugins::registry::PluginRegistry;
 use vynkor::proto::vynkor::{
     envelope, CommandStatus, Envelope, KernelCommand, PluginManifest, PluginRegister,
@@ -50,27 +50,10 @@ fn fx() -> Fx {
     let (tx, rx) = mpsc::channel::<IncomingMessage>(16);
     tokio::spawn(MessageRouter::run_with_context(
         rx,
-        Arc::new(PluginRegistry::new()),
-        Arc::new(EventBus::new()),
-        None,
-        std::time::Instant::now(),
-        None,
-        None,
-        None, // mac_secret
-        false,
-        None,
-        None,
-        None,
-        None,
-        30_000,
-        16,
-        8192,
-        None,
-        60,
-        Some(Arc::clone(&store)),
-        None,
-        None,
-        None,
+        RouterContext {
+            device_store: Some(Arc::clone(&store)),
+            ..RouterContext::new(Arc::new(PluginRegistry::new()), Arc::new(EventBus::new()))
+        },
     ));
     Fx {
         router_tx: tx,

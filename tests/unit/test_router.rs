@@ -8,7 +8,7 @@ use vynkor::events::bus::EventBus;
 use vynkor::ipc::connection::{out_frame, Outbound};
 use vynkor::ipc::framing::{target_as_str, Frame, FLAG_MAC_PRESENT};
 use vynkor::ipc::messages::IncomingMessage;
-use vynkor::ipc::protocol::MessageRouter;
+use vynkor::ipc::protocol::{MessageRouter, RouterContext};
 use vynkor::plugins::registry::PluginRegistry;
 use vynkor::proto::vynkor::{
     envelope, ActionRequest, Envelope, Ping, PluginManifest, PluginRegister, PluginRegisterAck,
@@ -812,27 +812,10 @@ async fn poisoned_session_key_cell_still_installs_mac_key() {
     let (router_tx, rx) = mpsc::channel::<IncomingMessage>(16);
     tokio::spawn(MessageRouter::run_with_context(
         rx,
-        Arc::clone(&reg),
-        Arc::clone(&bus),
-        None,
-        std::time::Instant::now(),
-        None,
-        None,
-        Some(Arc::clone(&mac_secret)),
-        false, // legacy_plugin_mac
-        None,
-        None,
-        None,
-        None,
-        30_000,
-        16,
-        8192,
-        None,
-        60,
-        None, // device_store
-        None,
-        None, // device_callers
-        None, // lazy_tx
+        RouterContext {
+            mac_secret: Some(Arc::clone(&mac_secret)),
+            ..RouterContext::new(Arc::clone(&reg), Arc::clone(&bus))
+        },
     ));
 
     let (write_tx, mut write_rx) = make_write_pair();
@@ -1073,37 +1056,21 @@ fn spawn_router_with_jwt_and_config_perms(
     let (tx, rx) = mpsc::channel::<IncomingMessage>(64);
     tokio::spawn(MessageRouter::run_with_context(
         rx,
-        registry,
-        event_bus,
-        Some(Arc::new(JwtValidator::new(T04_SECRET))),
-        std::time::Instant::now(),
-        None,
-        None,
-        None,
-        false, // legacy_plugin_mac
-        Some(
-            config_permissions
-                .into_iter()
-                .map(|(id, permissions)| vynkor::utils::config::PluginDef {
-                    id,
-                    permissions,
-                    ..Default::default()
-                })
-                .collect::<Vec<_>>()
-                .into(),
-        ),
-        None,
-        None,
-        None,
-        30_000,
-        16,
-        8192,
-        None,
-        60,
-        None, // device_store
-        None,
-        None, // device_callers
-        None, // lazy_tx
+        RouterContext {
+            jwt_validator: Some(Arc::new(JwtValidator::new(T04_SECRET))),
+            config_permissions: Some(
+                config_permissions
+                    .into_iter()
+                    .map(|(id, permissions)| vynkor::utils::config::PluginDef {
+                        id,
+                        permissions,
+                        ..Default::default()
+                    })
+                    .collect::<Vec<_>>()
+                    .into(),
+            ),
+            ..RouterContext::new(registry, event_bus)
+        },
     ));
     tx
 }
@@ -1245,27 +1212,11 @@ async fn unregistered_connection_error_budget_survives_map_prune() {
     let (router_tx, rx) = mpsc::channel::<IncomingMessage>(64);
     tokio::spawn(MessageRouter::run_with_context(
         rx,
-        Arc::clone(&reg),
-        Arc::clone(&bus),
-        None,
-        std::time::Instant::now(),
-        None,
-        None,
-        None,
-        false, // legacy_plugin_mac
-        None,
-        None,
-        None,
-        None,
-        30_000,
-        /* max_conn_errors */ 3,
-        /* max_tracked_error_conns */ 1,
-        None,
-        60,
-        None, // device_store
-        None,
-        None, // device_callers
-        None, // lazy_tx
+        RouterContext {
+            max_conn_errors: 3,
+            max_tracked_error_conns: 1,
+            ..RouterContext::new(Arc::clone(&reg), Arc::clone(&bus))
+        },
     ));
 
     let (tx, mut rx_out) = mpsc::channel::<Outbound>(64);
@@ -2634,31 +2585,14 @@ fn spawn_router_with(
     bridge: Option<vynkor::bridge::BridgeHandle>,
     device_callers: Option<std::collections::HashMap<String, Vec<String>>>,
 ) -> mpsc::Sender<IncomingMessage> {
-    let defaults = vynkor::utils::config::Config::default();
     let (tx, rx) = mpsc::channel::<IncomingMessage>(64);
     tokio::spawn(MessageRouter::run_with_context(
         rx,
-        registry,
-        Arc::new(EventBus::new()),
-        None,
-        std::time::Instant::now(),
-        None,
-        None,
-        None,
-        false,
-        None,
-        None,
-        defaults.action_caller_rate_limit_rps,
-        defaults.action_caller_max_concurrent,
-        defaults.action_timeout_ms,
-        defaults.max_conn_errors,
-        defaults.max_tracked_error_conns,
-        defaults.session_idle_timeout_secs,
-        defaults.prune_interval_secs,
-        None,
-        bridge,
-        device_callers.map(Arc::new),
-        None,
+        RouterContext {
+            bridge,
+            device_callers: device_callers.map(Arc::new),
+            ..RouterContext::new(registry, Arc::new(EventBus::new()))
+        },
     ));
     tx
 }
@@ -2919,27 +2853,10 @@ fn spawn_router_with_defs(
     let (tx, rx) = mpsc::channel::<IncomingMessage>(64);
     tokio::spawn(MessageRouter::run_with_context(
         rx,
-        registry,
-        event_bus,
-        None,
-        std::time::Instant::now(),
-        None,
-        None,
-        None,
-        false,
-        Some(defs.into()),
-        None,
-        None,
-        None,
-        30_000,
-        16,
-        8192,
-        None,
-        60,
-        None,
-        None,
-        None,
-        None,
+        RouterContext {
+            config_permissions: Some(defs.into()),
+            ..RouterContext::new(registry, event_bus)
+        },
     ));
     tx
 }
