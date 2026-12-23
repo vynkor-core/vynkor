@@ -15,7 +15,7 @@ release cycle; FND-04/05 stop the same bugs from coming back.
 | FND-03 | `vyn call`: invoke plugin actions from the kernel CLI | kernel | S | done: `vyn call` in 0.1.6; `vyn-act` removed, test scripts use `vyn call` |
 | FND-04 | Behavioural conformance kit for every SDK | wire, sdk×3 | M | done: `wire-conformance` in vynkor-wire 0.0.7 (9 scenarios, docs/CONFORMANCE.md); conformance CI job in sdk#30, sdk-python#19, sdk-cpp#19 (C++ loop no longer waits for in-flight handlers on disconnect) |
 | FND-05 | One install path for plugins; `vynm` drop-in bugs | manager, kernel | M | done: `.disabled` fix in vynm 0.1.1; `vynm adopt` 0.1.2; `vynm install --dev <dir>` 0.1.3; doctor flags hand-placed plugins in vyn 0.1.8. `update --include-dev` dropped: `vynm install <slug>` hands a dev plugin back to the store |
-| FND-06 | Release pipeline and signing-key custody | plugins | M | done: CI builds unsigned, `scripts/sign-and-publish.sh` signs on the maintainer machine (plugins#174, docs/RELEASING.md); seed gpg-encrypted; vynm trusts key lists (0.1.4); rotation rehearsed on a local store |
+| FND-06 | Release pipeline and signing-key custody | plugins | M | done: CI builds unsigned, `scripts/sign-and-publish.sh` signs on the maintainer machine (plugins#174, docs/RELEASING.md); seed gpg-encrypted; vynm trusts key lists (0.1.4); rotation rehearsed on a local store. Since 2026-12-23 runs of `develop` are signed in GitHub |
 | FND-07 | Plugin data schema versions and migrations | plugins, manager | M | done: `_shared/plugin-schema` + newer-data refusal in ai/sync/vector-db (plugins#175); vynm 0.1.4 snapshots data on update, rollback restores it; kernel 0.1.10 default `data_dir` off tmpfs. KV plugins adopt `schema_version` at their next format change |
 | FND-08 | `<slug>_status` convention and health in `vyn status` | plugins, kernel | M | kernel HEALTH column in 0.1.7; every plugin has `<slug>_status` (plugins#170, CI-enforced) |
 | FND-09 | Config strictness: report unknown keys | kernel | S | done: `vyn doctor` warns per unknown key with the closest known one: this PR |
@@ -283,6 +283,11 @@ instead of age (already installed). The R2 token cannot create buckets, so
 rotation was rehearsed on a local HTTP store with two test keys and a
 vynm trusting A, A+B, then B only. Revocation is client-side: registry.json
 is not signed as a whole.
+
+Changed on 2026-12-23: a run of `develop` is signed and published by a second
+job in GitHub, with the seed in the environment `release`. The build job still
+has no secrets. The trade-off is in vynkor-plugins `docs/RELEASING.md`,
+"Signing in GitHub".
 
 ---
 

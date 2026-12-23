@@ -14,7 +14,7 @@ vynm `v0.1.0`).
 |---|---|---|---|
 | `vyn`, `vyn-pair` | vynkor | tag `vX.Y.Z` | GitHub Release: `vyn-<target>.tar.gz`, `install.sh`, `SHA256SUMS` + provenance attestations |
 | `vynm` | vynkor-manager | tag `vX.Y.Z` | GitHub Release: `vynm-<target>.tar.gz`, `SHA256SUMS` + attestations |
-| plugins | vynkor-plugins | tag `<slug>-vX.Y.Z` or `gh workflow run release.yml`, then `scripts/sign-and-publish.sh` on the maintainer machine | CI builds unsigned zips; the script signs them, uploads to `dl.vynkor.win` and opens the registry PR (that repo's `docs/RELEASING.md`) |
+| plugins | vynkor-plugins | `gh workflow run release.yml` on `develop` | CI builds, signs and uploads to `dl.vynkor.win`, and pushes a branch for the registry PR. Tags and the Mac stores are signed by hand with `scripts/sign-and-publish.sh` (that repo's `docs/RELEASING.md`) |
 | Android app | vynkor-client-android | manual: `:app:assembleRelease`, then `scripts/publish-r2.sh` | signed APKs and `latest.json` on `dl.vynkor.win/android/`; installed apps update themselves (that repo's README, "Release") |
 | `vynkor-wire` | vynkor-wire | manual `cargo publish` | crates.io — steps in its README, "Releasing a new version" |
 | `vynkor-sdk` (Rust) | vynkor-sdk | manual `cargo publish` | crates.io — no written procedure yet |
