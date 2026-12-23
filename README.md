@@ -46,7 +46,7 @@ All repos live in `vynkor-core`. The wire protocol in [`vynkor-wire`](https://gi
 | Repo | You need it when… |
 |---|---|
 | [**`vynkor`**](https://github.com/vynkor-core/vynkor) — kernel `vyn` | You run a host. `vyn start / status / logs`, `vyn device connect` (QR). |
-| [**`vynkor-wire`**](https://github.com/vynkor-core/vynkor-wire) `0.0.3` | You build anything — framing, MAC, protobuf types. Everyone depends on it. |
+| [**`vynkor-wire`**](https://github.com/vynkor-core/vynkor-wire) | You build anything — framing, MAC, protobuf types. Everyone depends on it. |
 | [**`vynkor-manager`**](https://github.com/vynkor-core/vynkor-manager) — `vynm` | You install plugins. `vynm search/install/remove/update`, signed registry at `~/.local/lib/vyn/plugins/`. |
 | [**`vynkor-sdk`**](https://github.com/vynkor-core/vynkor-sdk) (Rust) · [**`vynkor-sdk-cpp`**](https://github.com/vynkor-core/vynkor-sdk-cpp) · [**`vynkor-sdk-python`**](https://github.com/vynkor-core/vynkor-sdk-python) | You write a plugin. `impl Plugin { on_init, on_message, on_shutdown }`, `VynkorClient::send_action / publish_event`. |
 | [**`vynkor-plugins`**](https://github.com/vynkor-core/vynkor-plugins) | You want ready-made power. `ai` (multi-provider chat), `network` (guarded HTTP), `stt`/`tts`, `database` (KV/SQL), `secrets`, `scheduler`, `media`… |
@@ -58,7 +58,7 @@ All repos live in `vynkor-core`. The wire protocol in [`vynkor-wire`](https://gi
 
 ## What you can do today — `0.1.15`
 
-- **Run plugins in isolation.** Supervised, auto-restart, resource limits (`512 MiB` / `1024` pids, cgroup `pids.max` + PID-namespace per plugin on Linux). One crash never takes the host down.
+- **Run plugins in isolation.** Supervised, auto-restart, resource limits (`2048 MiB` / `1024` pids, cgroup `pids.max` + PID-namespace per plugin on Linux). One crash never takes the host down.
 - **Run two plugins that do the same job.** When several plugins implement an interface (`speech` and `stt` both serve `stt_*`), pick one with `providers: {stt: speech}`; a caller can also address one directly (`target_plugin`, `vyn call --target`). `vyn doctor` flags unresolved overlaps and missing `requires` before you start.
 - **Call any action from the shell.** `vyn call note_list '{}'` prints the result and exits 1 on failure; it gets only the permission that action needs.
 - **See which plugins are healthy, not just running.** `vyn status` asks every running plugin for its `<slug>_status` in parallel and shows a HEALTH column (`ok`, `degraded: <why>`, `timeout`, …).

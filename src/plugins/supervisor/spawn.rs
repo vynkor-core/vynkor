@@ -225,8 +225,8 @@ impl PluginSupervisor {
             );
         }
         // R9-01: per-plugin process accounting via cgroup v2 `pids.max`. The
-        // scope is prepared here (parent side) so a failure degrades to the
-        // RLIMIT_NPROC fallback without killing the spawn; the child only
+        // scope is prepared here (parent side) so a failure leaves the
+        // plugin uncapped (warned) without killing the spawn; the child only
         // moves itself into the prepared scope in `pre_exec`.
         #[cfg(target_os = "linux")]
         let cgroup_path = if dbg_skip_cgroup {
@@ -369,8 +369,8 @@ impl PluginSupervisor {
 
         // Verify the child landed in its pids cgroup. The join happens in
         // `pre_exec` before exec, so `/proc/<pid>/cgroup` is authoritative by
-        // the time spawn() returns; a mismatch means the RLIMIT_NPROC
-        // fallback is in effect and the operator should know why.
+        // the time spawn() returns; on a mismatch max_procs is
+        // not enforced and the operator should know.
         #[cfg(target_os = "linux")]
         if let Some(cg) = &cgroup_path {
             let expected = cg
@@ -391,7 +391,7 @@ impl PluginSupervisor {
                         plugin_id = %plugin_id,
                         cgroup = %expected,
                         actual = %contents.trim(),
-                        "plugin did not join its pids cgroup — RLIMIT_NPROC fallback in effect"
+                        "plugin did not join its pids cgroup — max_procs is not enforced"
                     );
                 }
                 Err(_) => {

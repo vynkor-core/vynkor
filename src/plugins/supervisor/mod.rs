@@ -43,11 +43,9 @@ pub struct PluginConfig {
     pub sandbox_network: bool,
     /// Seconds to wait after SIGTERM before SIGKILL. 0 means use default (5s).
     pub grace_seconds: u32,
-    /// RLIMIT_NPROC cap. None = `runner::DEFAULT_MAX_PROCS`. Applied
-    /// unconditionally (not gated by `sandbox`). The check counts *all*
-    /// threads of the real uid system-wide at clone time, so a cap below
-    /// the session's thread baseline kills every thread the plugin spawns
-    /// with EAGAIN — busy desktop sessions need an explicit, higher value.
+    /// Process cap: `pids.max` of the plugin's cgroup. None =
+    /// `runner::DEFAULT_MAX_PROCS`. Not gated by `sandbox`; not enforced
+    /// where no writable cgroup v2 subtree exists (the kernel warns).
     pub max_procs: Option<u64>,
     /// RLIMIT_AS cap in MiB. None = `runner::DEFAULT_MAX_VMEM_MB`. Applied
     /// unconditionally (not gated by `sandbox`).

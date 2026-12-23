@@ -24,14 +24,16 @@ impl Kernel {
         let config_file = config.config_file.clone();
         let plugins_reload = Arc::new(tokio::sync::Notify::new());
         let reload_trigger = Arc::clone(&plugins_reload);
+        // before anything starts, not when the future is first polled: by then
+        // the socket is up, and an early signal would kill the kernel without
+        // stopping its plugins
+        let mut sigint = signal(SignalKind::interrupt())?;
+        let mut sigterm = signal(SignalKind::terminate())?;
+        let mut sighup = signal(SignalKind::hangup())?;
         let shutdown = async move {
-            let mut sigterm =
-                signal(SignalKind::terminate()).expect("failed to install SIGTERM handler");
-            let mut sighup =
-                signal(SignalKind::hangup()).expect("failed to install SIGHUP handler");
             loop {
                 tokio::select! {
-                    _ = tokio::signal::ctrl_c() => break,
+                    _ = sigint.recv() => break,
                     _ = sigterm.recv() => { info!("received SIGTERM"); break; }
                     _ = sighup.recv() => {
                         info!("received SIGHUP — reloading config");
