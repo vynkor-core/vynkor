@@ -1,0 +1,92 @@
+name: CI
+
+on:
+  push:
+    branches: [develop, main]
+  pull_request:
+    branches: [develop, main]
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  test:
+    name: Test
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      # SDKs/wire live in sibling repos (not submodules — temporary decision,
+      # see ROADMAP). Clone them beside the workspace so tests and the
+      # proto drift check can reach their sources via ../vynkor-* paths.
+      # Plain git clone: actions/checkout@v7 refuses `path: ../` (repo path
+      # must stay under the workspace) since runner 2.319+.
+      - name: Clone vynkor-wire (sibling)
+        run: git clone --depth 1 https://github.com/vynkor-core/vynkor-wire.git ../vynkor-wire
+      - name: Clone vynkor-sdk-cpp (sibling)
+        run: git clone --depth 1 https://github.com/vynkor-core/vynkor-sdk-cpp.git ../vynkor-sdk-cpp
+      - name: Clone vynkor-sdk-python (sibling)
+        run: git clone --depth 1 https://github.com/vynkor-core/vynkor-sdk-python.git ../vynkor-sdk-python
+
+      # E-01: [patch.crates-io] also pins vynkor-sdk to a relative sibling path
+      - name: Clone vynkor-sdk (sibling)
+        run: git clone --depth 1 https://github.com/vynkor-core/vynkor-sdk.git ../vynkor-sdk
+
+      - name: Proto drift check (T-17)
+        run: |
+          diff -u ../vynkor-wire/proto/vynkor_protocol.proto ../vynkor-sdk-cpp/proto/vynkor_protocol.proto
+          diff -u ../vynkor-wire/proto/vynkor_protocol.proto ../vynkor-sdk-python/proto/vynkor_protocol.proto
+
+      # the sdk's declared deps, not whatever the runner image ships: ubuntu-26.04
+      # has apt protobuf 4.21, which can't load pb2 generated for protobuf >= 6
+      - name: Set up Python
+        uses: actions/setup-python@v7
+        with:
+          python-version: "3.11"
+
+      - name: Install Python SDK deps
+        run: python -m pip install ../vynkor-sdk-python
+
+      - name: Install stable toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy, rustfmt
+
+      - name: Cache cargo
+        uses: Swatinem/rust-cache@v2
+
+      - name: Install C++ SDK build deps
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            protobuf-compiler libprotobuf-dev libabsl-dev libssl-dev libzstd-dev libgtest-dev
+
+      - name: "Build C++ SDK echo_plugin (T-02: real C++ binary for cpp integration test)"
+        run: |
+          cmake -B ../vynkor-sdk-cpp/build -S ../vynkor-sdk-cpp -DCMAKE_BUILD_TYPE=Release
+          cmake --build ../vynkor-sdk-cpp/build --target echo_plugin -j"$(nproc)"
+
+      - name: Build
+        run: cargo build --all --all-features
+
+      - name: Unit + integration tests
+        run: cargo test --all --all-features
+
+      - name: Clippy
+        run: cargo clippy --all -- -D warnings
+
+      - name: Format check
+        run: cargo fmt --check
+
+  installer:
+    name: install.sh lint
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - name: shellcheck + bash -n
+        # shellcheck is preinstalled on ubuntu runners
+        run: |
+          bash -n install.sh
+          shellcheck install.sh
+      - name: Dry run
+        run: ./install.sh --dry-run

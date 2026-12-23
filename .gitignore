@@ -1,5 +1,52 @@
+# rust
 /target/
-*.rs.bk
+**/target/
+**/*.rs.bk
+fuzz/corpus/*
+fuzz/Cargo.lock
+
+# python
+__pycache__/
+.pytest_cache/
+
+# ide
+.idea/
+.vscode/
+*.swp
+*.swo
+*.sublime-*
+
+# system
 .DS_Store
+Thumbs.db
+
+# claude/agents infra
+.agents/
+.claude/
+.claudeignore
+.skills/
+skill/
+.omo/
+
+# planning artifacts
+docs/superpowers/
+
+# env
 .env
+.env.*
+!.env.example
+
+# logs
 *.log
+tmp/
+*.tmp
+/tmp/
+data/tmp/
+*.sock
+*.socket
+.worktrees/
+.cargo/
+.codegraph/
+
+# fuzz build output (vynkor-tung)
+target-fuzz/
