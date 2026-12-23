@@ -191,3 +191,26 @@ async fn non_device_token_keeps_kernel_admin_rule() {
     assert_eq!(call(&fx, "GET", "/plugins", &plain).await, StatusCode::OK);
     assert_eq!(call(&fx, "GET", "/devices", &plain).await, StatusCode::OK);
 }
+
+#[tokio::test]
+async fn removed_device_token_is_refused() {
+    let fx = fx();
+    let t = pair(&fx, "guest-9", Preset::Guest);
+    fx.store.remove("guest-9").unwrap();
+    for uri in ["/plugins", "/devices", "/plugins/x/logs"] {
+        assert_eq!(
+            call(&fx, "GET", uri, &t).await,
+            StatusCode::UNAUTHORIZED,
+            "{uri}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn device_paired_again_after_removal_is_judged_by_its_grants() {
+    let fx = fx();
+    pair(&fx, "phone-1", Preset::Guest);
+    fx.store.remove("phone-1").unwrap();
+    let t = pair(&fx, "phone-1", Preset::User);
+    assert_eq!(call(&fx, "GET", "/plugins", &t).await, StatusCode::OK);
+}

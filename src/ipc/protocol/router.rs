@@ -400,6 +400,11 @@ impl MessageRouter {
                         ))
                     };
                 }
+                // removed while connected: the session has a few seconds left
+                // until the periodic recheck closes it
+                Ok(None) if store.was_removed(sender_device_id).unwrap_or(true) => {
+                    return Some(format!("device {sender_device_id} was removed"));
+                }
                 Ok(None) => {}
             }
         }
@@ -493,6 +498,43 @@ impl MessageRouter {
                             if claims.sub != plugin_id && !device_match {
                                 send_register_reject(&msg.write_tx, "token plugin_id mismatch");
                                 return true;
+                            }
+                            // the device's own credential speaks for the
+                            // device only. A host plugin id or a bare action
+                            // name would let any paired phone receive calls
+                            // meant for the host's plugins; a plugin that runs
+                            // on a device under a bare id needs its own token
+                            // (`vyn token mint`, sub == plugin_id)
+                            if claims.sub != plugin_id
+                                && !plugin_id
+                                    .strip_prefix(&reg.device_id)
+                                    .is_some_and(|rest| rest.starts_with('.'))
+                            {
+                                warn!(
+                                    plugin_id = %plugin_id,
+                                    device_id = %reg.device_id,
+                                    "registration rejected: a device token cannot claim this id"
+                                );
+                                send_register_reject(
+                                    &msg.write_tx,
+                                    &format!(
+                                        "a device token may only register '{0}' or '{0}.<name>'",
+                                        reg.device_id
+                                    ),
+                                );
+                                return true;
+                            }
+                            if device_match {
+                                let own = format!("{}.", reg.device_id);
+                                let before = manifest.actions.len();
+                                manifest.actions.retain(|a| a.starts_with(&own));
+                                if manifest.actions.len() < before {
+                                    warn!(
+                                        plugin_id = %plugin_id,
+                                        dropped = before - manifest.actions.len(),
+                                        "device declared actions outside its own prefix, dropped"
+                                    );
+                                }
                             }
                             // token fields take precedence over manifest declaration
                             manifest.permissions = claims.permissions;
@@ -759,6 +801,7 @@ impl MessageRouter {
                         sub.event_types,
                         config_permissions,
                     );
+                    let types = device_subscriptions(&entry, types, device_store);
                     // FND-10: a `since` asks for the ordered, resumable
                     // stream (a bridged device kernel); without a store it
                     // degrades to live delivery
@@ -1714,6 +1757,45 @@ fn allowed_subscriptions(
             plugin_id,
             ?denied,
             "subscription refused: not in plugin.json events or allowed_events"
+        );
+        counter!("event_subscriptions_denied_total").increment(denied.len() as u64);
+    }
+    ok
+}
+
+/// A device reads host events only with `plugins.logs`: events carry the same
+/// plugin output the logs do (incoming messages, notifications). Without the
+/// grant it keeps its own `plugin.<device>.*`. Entries without a device row
+/// (local plugins, a kernel without auth) are not judged here.
+fn device_subscriptions(
+    entry: &crate::plugins::registry::PluginEntry,
+    requested: Vec<String>,
+    store: Option<&crate::auth::device_store::DeviceStore>,
+) -> Vec<String> {
+    let Some(store) = store else {
+        return requested;
+    };
+    let may_read = match store.record(&entry.device_id) {
+        Ok(None) => !store.was_removed(&entry.device_id).unwrap_or(true),
+        Ok(Some(row)) => {
+            row.status(now_unix_secs()) == DeviceStatus::Active
+                && record_grants(&row).contains(&Grant::PluginsLogs)
+        }
+        // fail closed, as the command gate does
+        Err(_) => false,
+    };
+    if may_read {
+        return requested;
+    }
+    let own = format!("plugin.{}.*", entry.plugin_id);
+    let (ok, denied): (Vec<String>, Vec<String>) = requested
+        .into_iter()
+        .partition(|t| crate::events::pattern::covers(&own, t));
+    if !denied.is_empty() {
+        warn!(
+            plugin_id = %entry.plugin_id,
+            ?denied,
+            "subscription refused: the device lacks the plugins.logs grant"
         );
         counter!("event_subscriptions_denied_total").increment(denied.len() as u64);
     }
