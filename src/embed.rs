@@ -252,10 +252,12 @@ impl InstanceLock {
                 });
             }
         };
-        // truncate only after the lock is ours
-        lock.set_len(0)?;
-        lock.write_all(std::process::id().to_string().as_bytes())?;
-        lock.flush()?;
+        // only after the lock is ours. The pid goes over what is there and the rest is
+        // cut after it, so `vyn status` never finds the file empty; its first line
+        // is the pid at every moment
+        let line = format!("{}\n", std::process::id());
+        lock.write_all(line.as_bytes())?;
+        lock.set_len(line.len() as u64)?;
         Ok(InstanceLock {
             _lock: lock,
             path: pid_file.to_path_buf(),
@@ -273,6 +275,18 @@ impl Drop for InstanceLock {
 mod tests {
     use super::*;
     use crate::utils::config::BridgeConfig;
+
+    #[test]
+    fn a_longer_stale_pid_is_replaced_whole() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("vyn.pid");
+        std::fs::write(&path, "123456789012\nrest").unwrap();
+        let lock = InstanceLock::acquire(&path).unwrap();
+        let held = std::fs::read_to_string(&path).unwrap();
+        assert_eq!(held, format!("{}\n", std::process::id()));
+        drop(lock);
+        assert!(!path.exists());
+    }
 
     #[test]
     fn ca_cert_path_with_plaintext_host_url_is_rejected() {
@@ -430,7 +444,7 @@ mod tests {
             Err(InstanceLockError::AlreadyRunning { pid }) => assert_eq!(pid, Some(me)),
             other => panic!("expected AlreadyRunning, got {:?}", other.map(|_| ())),
         }
-        assert_eq!(fs::read_to_string(&pid_file).unwrap(), me.to_string());
+        assert_eq!(fs::read_to_string(&pid_file).unwrap(), format!("{me}\n"));
     }
 
     #[test]

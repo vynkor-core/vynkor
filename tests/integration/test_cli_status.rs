@@ -38,7 +38,8 @@ fn status_needs_no_token_on_the_host_that_has_the_secret() {
         .arg(path("config.yaml"))
         .spawn()
         .expect("failed to spawn vyn binary");
-    // the status command finds the kernel by its pid file; --foreground writes none
+    // the status command finds the kernel by its pid file, which the kernel writes
+    // itself a moment after it starts
     fs::write(path("vyn.pid"), kernel.id().to_string()).unwrap();
 
     let start = Instant::now();

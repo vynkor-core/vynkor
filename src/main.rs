@@ -322,7 +322,9 @@ fn wait_pid_gone(pid: i32, timeout: std::time::Duration) -> bool {
 
 fn read_pid(pid_file: &std::path::Path) -> Result<i32> {
     let content = fs::read_to_string(pid_file)?;
-    let pid = content.trim().parse::<i32>()?;
+    // a kernel that is just writing it leaves the end of a longer old pid behind for
+    // an instant, on the next line
+    let pid = content.lines().next().unwrap_or("").trim().parse::<i32>()?;
     Ok(pid)
 }
 
