@@ -10,8 +10,10 @@ use std::time::Instant;
 use crate::api::middleware::Caller;
 use crate::auth::jwt::JwtValidator;
 use crate::auth::pairing::{PairRequest, PairingService, TicketView};
+use crate::plugins::failure::PluginFailure;
 use crate::plugins::loader::{validate_plugin_def, PluginLoader};
 use crate::plugins::manager::PluginManager;
+use crate::utils::config::PluginDef;
 use crate::utils::errors::{TicketRejection, VynkorError};
 
 pub struct AppState {
@@ -119,6 +121,29 @@ pub struct PluginInfo {
     pub device_id: String,
     /// last ping/pong of the owning device, unix millis (D-04)
     pub last_seen: u64,
+    /// why it is `failed`, or crashed before the `starting` one
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub failure: Option<PluginFailure>,
+}
+
+/// State of a plugin that is declared but not registered:
+/// - `starting`: its process runs, or runs again soon after a crash;
+/// - `failed`: it crashed for good or could not start, see `failure`;
+/// - `lazy`: it starts on the first call;
+/// - `stopped`: the user stopped it, or it ended by itself without an error.
+fn idle_state(manager: &PluginManager, def: &PluginDef) -> (&'static str, Option<PluginFailure>) {
+    let failure = manager.failure(&def.id);
+    if manager.is_supervised(&def.id) {
+        ("starting", failure)
+    } else if manager.is_stopped_by_user(&def.id) {
+        ("stopped", None)
+    } else if failure.is_some() {
+        ("failed", failure)
+    } else if def.lazy {
+        ("lazy", None)
+    } else {
+        ("stopped", None)
+    }
 }
 
 pub async fn list_plugins(State(state): State<Arc<AppState>>) -> Json<Vec<PluginInfo>> {
@@ -140,16 +165,17 @@ pub async fn list_plugins(State(state): State<Arc<AppState>>) -> Json<Vec<Plugin
                 permissions: e.manifest.permissions.clone(),
                 device_id: e.device_id.clone(),
                 last_seen,
+                failure: None,
             }
         })
         .collect::<Vec<_>>();
-    // declared but not connected (stopped, or lazy and not yet spawned): the
-    // ui needs them to offer "start"; registered entries win over their def
+    // declared but not connected: the ui needs them to offer "start" and to
+    // say what went wrong; registered entries win over their def
     for def in &state.plugin_defs.snapshot() {
         if plugins.iter().any(|p| p.plugin_id == def.id) {
             continue;
         }
-        let idle = if def.lazy { "lazy" } else { "stopped" };
+        let (idle, failure) = idle_state(&state.manager, def);
         plugins.push(PluginInfo {
             plugin_id: def.id.clone(),
             state: idle.to_string(),
@@ -157,6 +183,7 @@ pub async fn list_plugins(State(state): State<Arc<AppState>>) -> Json<Vec<Plugin
             permissions: def.permissions.clone(),
             device_id: "local".to_string(),
             last_seen: 0,
+            failure,
         });
     }
     Json(plugins)
@@ -183,6 +210,7 @@ pub async fn get_plugin(
                 permissions: e.manifest.permissions.clone(),
                 device_id: e.device_id.clone(),
                 last_seen,
+                failure: None,
             })
         })
         .ok_or(StatusCode::NOT_FOUND)
@@ -244,8 +272,8 @@ pub async fn start_plugin(
             )))
         }
     };
-    match validate_plugin_def(&def) {
-        Ok(_) => {}
+    let events = match validate_plugin_def(&def) {
+        Ok(manifest) => manifest.and_then(|m| m.events).unwrap_or_default(),
         Err(VynkorError::PermissionDenied(_)) => {
             return Err(ApiError::forbidden(
                 "plugin requests a permission not granted by config",
@@ -256,9 +284,9 @@ pub async fn start_plugin(
                 "plugin definition failed validation",
             ))
         }
-    }
+    };
     let config = PluginLoader::config_from_def(&def);
-    match state.manager.start(config).await {
+    match state.manager.start_by_user(config, events).await {
         Ok(_) => Ok(StatusCode::OK),
         Err(_) => Err(ApiError::unprocessable(&format!(
             "failed to start plugin '{id}'"
@@ -267,18 +295,20 @@ pub async fn start_plugin(
 }
 
 /// Stop a supervised plugin and remove its registration (manager unregisters
-/// regardless of the stop outcome). 404 when `id` has no supervised process —
+/// regardless of the stop outcome). It stays off across kernel restarts until
+/// it is started again. One that keeps crashing is supervised but often not
+/// registered: it can be stopped too. 404 when `id` has no supervised process —
 /// including one that exited between the registry check and the stop.
 pub async fn stop_plugin(
     State(state): State<Arc<AppState>>,
     Path(id): Path<String>,
 ) -> Result<StatusCode, (StatusCode, Json<ApiError>)> {
-    if state.manager.get(&id).is_none() {
+    if state.manager.get(&id).is_none() && !state.manager.is_supervised(&id) {
         return Err(ApiError::not_found(&format!(
             "plugin '{id}' is not registered"
         )));
     }
-    match state.manager.stop(&id).await {
+    match state.manager.stop_by_user(&id).await {
         Ok(()) => Ok(StatusCode::OK),
         // ux-1: race with plugin exit is a miss, not a success
         Err(VynkorError::PluginNotFound(_)) => Err(ApiError::not_found(&format!(
@@ -322,7 +352,12 @@ pub async fn get_plugin_logs(
     Path(id): Path<String>,
     Query(q): Query<LogsQuery>,
 ) -> Result<Json<Vec<String>>, (StatusCode, Json<ApiError>)> {
-    if state.manager.get(&id).is_none() && !state.manager.is_supervised(&id) {
+    // a declared plugin that is not running has the log of its last run: the
+    // place to look after a crash
+    if state.manager.get(&id).is_none()
+        && !state.manager.is_supervised(&id)
+        && state.plugin_defs.get(&id).is_none()
+    {
         return Err(ApiError::not_found(&format!(
             "plugin '{id}' is not registered"
         )));

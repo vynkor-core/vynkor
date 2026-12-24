@@ -19,6 +19,7 @@ mod test_pairing;
 mod test_pairing_grants;
 mod test_permissions;
 mod test_plugin_key;
+mod test_plugin_state;
 mod test_proto;
 mod test_proto_sync;
 mod test_registry;

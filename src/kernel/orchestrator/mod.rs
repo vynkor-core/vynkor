@@ -336,7 +336,9 @@ impl Kernel {
         }));
 
         let shutdown_supervisor = Arc::clone(&supervisor);
-        let manager = Arc::new(PluginManager::new(supervisor, Arc::clone(&registry)));
+        let manager = Arc::new(
+            PluginManager::new(supervisor, Arc::clone(&registry)).with_data_dir(&config.data_dir),
+        );
         // FND-01: the operator's providers:/action_providers: choices
         {
             let (prefs, unknown) = crate::utils::config::action_preferences(&config);

@@ -119,9 +119,18 @@ impl PluginSupervisor {
                         );
                         continue;
                     }
-                    let _ = self
+                    let id = config.plugin_id.clone();
+                    let result = self
                         .spawn_internal(config, new_count, Some(event.epoch))
                         .await;
+                    self.note_spawn(&id, &result);
+                    if let Err(e) = result {
+                        // the dead entry would pass for a running plugin and
+                        // refuse every later start
+                        warn!(plugin_id = %id, error = %e, "restart failed");
+                        self.entries.remove_if(&id, |_, e| e.epoch == event.epoch);
+                        self.stopped_counts.insert(id, new_count);
+                    }
                 }
                 None => {
                     // max restarts reached or Never policy — remove dead entry so

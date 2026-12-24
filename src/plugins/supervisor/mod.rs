@@ -1,4 +1,5 @@
 use crate::events::bus::EventBus;
+use crate::plugins::failure::PluginFailure;
 use crate::plugins::registry::PluginRegistry;
 use crate::utils::errors::VynkorError;
 use dashmap::DashMap;
@@ -90,6 +91,15 @@ impl PluginEntry {
         self.shim_pid.unwrap_or(self.pid) as i32
     }
 
+    /// Signal the process, unless it is reaped already: an entry waiting for
+    /// its restart still has the old pid, which may be another program's now.
+    fn signal(&self, signal: nix::sys::signal::Signal) {
+        if !*self.exited.borrow() {
+            let pid = nix::unistd::Pid::from_raw(self.signal_target());
+            let _ = nix::sys::signal::kill(pid, signal);
+        }
+    }
+
     /// Await the wait task reaping the process tree. `changed()` resolves once
     /// a value newer than the initial `false` is published, even if that
     /// happened before this call — a fast exit never hangs the awaiter.
@@ -139,6 +149,10 @@ pub struct PluginSupervisor {
     /// plugin_id → epoch of its last explicit stop. An auto-restart decision
     /// still in flight for a stopped instance is dropped (B3).
     pub(crate) stopped_epochs: Arc<DashMap<String, u64>>,
+    /// Why a plugin last ended badly or did not start; cleared when it is
+    /// stopped, started by hand or ends well. A plugin restarted after a crash
+    /// keeps it until then: `is_running` tells the two apart.
+    pub(crate) failures: Arc<DashMap<String, PluginFailure>>,
     /// Base delay (ms) for exponential restart backoff: `base * 2^restart_count`.
     pub(crate) backoff_base_ms: u64,
     /// Ceiling (ms) for exponential restart backoff.
@@ -203,6 +217,7 @@ impl PluginSupervisor {
             stopped_counts: Arc::new(DashMap::new()),
             next_epoch: AtomicU64::new(0),
             stopped_epochs: Arc::new(DashMap::new()),
+            failures: Arc::new(DashMap::new()),
         }
     }
 
@@ -217,7 +232,44 @@ impl PluginSupervisor {
     }
 
     pub async fn spawn_plugin(&self, config: PluginConfig) -> Result<PluginProcess, VynkorError> {
-        self.spawn_internal(config, 0, None).await
+        let id = config.plugin_id.clone();
+        if !self.entries.contains_key(&id) {
+            self.failures.remove(&id);
+        }
+        let result = self.spawn_internal(config, 0, None).await;
+        self.note_spawn(&id, &result);
+        result
+    }
+
+    /// A failed spawn is why the plugin is not running, unless another
+    /// instance of it is.
+    pub(crate) fn note_spawn(&self, id: &str, result: &Result<PluginProcess, VynkorError>) {
+        if let Err(e) = result {
+            if !matches!(e, VynkorError::PluginAlreadyRunning(_)) {
+                self.record_failure(id, format!("could not start: {e}"));
+            }
+        }
+    }
+
+    /// The plugin does not run for a reason found before its process existed.
+    pub fn record_failure(&self, plugin_id: &str, message: String) {
+        self.failures
+            .insert(plugin_id.to_string(), PluginFailure::not_started(message));
+    }
+
+    pub fn failure(&self, plugin_id: &str) -> Option<PluginFailure> {
+        self.failures.get(plugin_id).map(|f| f.clone())
+    }
+
+    /// Subscribe a plugin to the events its plugin.json declares.
+    pub(crate) fn subscribe(&self, plugin_id: &str, events: Vec<String>) {
+        if let (Some(bus), false) = (&self.event_bus, events.is_empty()) {
+            bus.subscribe(plugin_id, events);
+        }
+    }
+
+    pub fn clear_failure(&self, plugin_id: &str) {
+        self.failures.remove(plugin_id);
     }
 
     pub async fn stop_plugin(&self, plugin_id: &str) -> Result<(), VynkorError> {
@@ -232,11 +284,7 @@ impl PluginSupervisor {
             .insert(plugin_id.to_string(), entry.1.epoch);
         // Explicit stop overrides any pending manual restart.
         self.forced_restarts.remove(plugin_id);
-        let target = entry.1.signal_target();
-        let _ = nix::sys::signal::kill(
-            nix::unistd::Pid::from_raw(target),
-            nix::sys::signal::Signal::SIGTERM,
-        );
+        entry.1.signal(nix::sys::signal::Signal::SIGTERM);
         // B2: "stopped" means the process tree actually exited, not just
         // signalled. Escalate to SIGKILL on the configured deadline so a
         // SIGTERM-ignoring plugin can't hold the stop; the final bound keeps
@@ -251,12 +299,10 @@ impl PluginSupervisor {
             .await
             .is_err()
         {
-            let _ = nix::sys::signal::kill(
-                nix::unistd::Pid::from_raw(target),
-                nix::sys::signal::Signal::SIGKILL,
-            );
+            entry.signal(nix::sys::signal::Signal::SIGKILL);
             let _ = tokio::time::timeout(Duration::from_secs(10), entry.wait_for_exit()).await;
         }
+        self.failures.remove(plugin_id);
         Ok(())
     }
 
@@ -264,17 +310,15 @@ impl PluginSupervisor {
     // Marks the plugin for forced restart so it respawns even under a Never /
     // OnFailure policy or after max_restarts — a manual restart overrides policy.
     pub async fn restart_plugin(&self, plugin_id: &str) -> Result<(), VynkorError> {
-        let target = self
-            .entries
-            .get(plugin_id)
-            .map(|e| e.signal_target())
-            .ok_or_else(|| VynkorError::PluginNotFound(plugin_id.to_string()))?;
+        if !self.entries.contains_key(plugin_id) {
+            return Err(VynkorError::PluginNotFound(plugin_id.to_string()));
+        }
 
+        self.failures.remove(plugin_id);
         self.forced_restarts.insert(plugin_id.to_string(), ());
-        let _ = nix::sys::signal::kill(
-            nix::unistd::Pid::from_raw(target),
-            nix::sys::signal::Signal::SIGTERM,
-        );
+        if let Some(entry) = self.entries.get(plugin_id) {
+            entry.signal(nix::sys::signal::Signal::SIGTERM);
+        }
         Ok(())
     }
 
@@ -371,6 +415,30 @@ fn sandbox_shim_bin() -> PathBuf {
 
 #[cfg(test)]
 mod tests {
+    #[tokio::test]
+    async fn a_reaped_process_is_not_signalled() {
+        use super::{PluginConfig, PluginEntry};
+
+        // stands for a program that got the pid of the plugin that ended
+        let mut other = tokio::process::Command::new("/bin/sleep")
+            .arg("60")
+            .spawn()
+            .unwrap();
+        let (_tx, exited) = tokio::sync::watch::channel(true);
+        let entry = PluginEntry {
+            config: PluginConfig::default(),
+            restart_count: 1,
+            pid: other.id().unwrap(),
+            shim_pid: None,
+            epoch: 1,
+            exited,
+        };
+        entry.signal(nix::sys::signal::Signal::SIGKILL);
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        assert!(other.try_wait().unwrap().is_none());
+        other.kill().await.unwrap();
+    }
+
     #[cfg(not(target_os = "linux"))]
     #[tracing_test::traced_test]
     #[test]
