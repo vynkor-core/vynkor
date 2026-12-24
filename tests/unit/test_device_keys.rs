@@ -20,7 +20,7 @@ use vynkor::events::bus::EventBus;
 use vynkor::ipc::connection::Outbound;
 use vynkor::ipc::framing::Frame;
 use vynkor::ipc::messages::IncomingMessage;
-use vynkor::ipc::protocol::MessageRouter;
+use vynkor::ipc::protocol::{MessageRouter, RouterContext};
 use vynkor::plugins::registry::PluginRegistry;
 use vynkor::proto::vynkor::{
     envelope, Envelope, PluginManifest, PluginRegister, PluginRegisterAck,
@@ -102,27 +102,11 @@ fn spawn_router_with_store(
     let (tx, rx) = mpsc::channel::<IncomingMessage>(16);
     tokio::spawn(MessageRouter::run_with_context(
         rx,
-        Arc::new(PluginRegistry::new()),
-        Arc::new(EventBus::new()),
-        None,
-        std::time::Instant::now(),
-        None,
-        None,
-        mac_secret,
-        false, // legacy_plugin_mac
-        None,
-        None,
-        None,
-        None,
-        30_000,
-        16,
-        8192,
-        None,
-        60,
-        device_store,
-        None,
-        None, // device_callers
-        None, // lazy_tx
+        RouterContext {
+            mac_secret,
+            device_store,
+            ..RouterContext::new(Arc::new(PluginRegistry::new()), Arc::new(EventBus::new()))
+        },
     ));
     tx
 }
@@ -308,4 +292,191 @@ async fn revocation_after_registration_blocks_the_next_connection() {
     let (_, ack3) = register_device(&fx.router_tx, 3, "dev-4.clipboard", "dev-4", &token).await;
     assert!(ack3.accepted, "{:?}", ack3.reject_reason);
     let _ = secret;
+}
+
+struct DeviceFx {
+    router_tx: mpsc::Sender<IncomingMessage>,
+    registry: Arc<PluginRegistry>,
+    bus: Arc<EventBus>,
+    store: Arc<DeviceStore>,
+    _dir: tempfile::TempDir,
+}
+
+/// A kernel with auth on: JWTs are verified and devices need a store row.
+fn authenticated_fixture() -> DeviceFx {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Arc::new(DeviceStore::new(dir.path(), MASTER));
+    let (router_tx, rx) = mpsc::channel::<IncomingMessage>(16);
+    let registry = Arc::new(PluginRegistry::new());
+    let bus = Arc::new(EventBus::new());
+    tokio::spawn(MessageRouter::run_with_context(
+        rx,
+        RouterContext {
+            jwt_validator: Some(Arc::new(vynkor::auth::jwt::JwtValidator::new(
+                MASTER.as_bytes(),
+            ))),
+            mac_secret: Some(Arc::new(MASTER.as_bytes().to_vec())),
+            device_store: Some(Arc::clone(&store)),
+            ..RouterContext::new(Arc::clone(&registry), Arc::clone(&bus))
+        },
+    ));
+    DeviceFx {
+        router_tx,
+        registry,
+        bus,
+        store,
+        _dir: dir,
+    }
+}
+
+impl DeviceFx {
+    async fn send(&self, conn_id: u64, write_tx: &mpsc::Sender<Outbound>, p: envelope::Payload) {
+        let frame = make_frame(
+            "kernel",
+            encode_envelope(Envelope {
+                payload: Some(p),
+                ..Default::default()
+            }),
+        );
+        self.router_tx
+            .send(IncomingMessage {
+                conn_id,
+                frame,
+                write_tx: write_tx.clone(),
+                session_key: Arc::new(Mutex::new(None)),
+            })
+            .await
+            .unwrap();
+    }
+
+    /// Register `plugin_id` over a connection holding a token for `sub`.
+    async fn register(
+        &self,
+        conn_id: u64,
+        plugin_id: &str,
+        device_id: &str,
+        sub: &str,
+        actions: &[&str],
+    ) -> (mpsc::Sender<Outbound>, PluginRegisterAck) {
+        let (write_tx, mut write_rx) = make_write_pair();
+        let token = mint_device_token(
+            MASTER.as_bytes(),
+            sub,
+            vec!["PERMISSION_IPC_SEND".into()],
+            vec![],
+            600,
+            "vynkor",
+        )
+        .unwrap();
+        let reg = PluginRegister {
+            plugin_id: plugin_id.into(),
+            device_id: device_id.into(),
+            jwt_token: token,
+            manifest: Some(PluginManifest {
+                actions: actions.iter().map(|a| a.to_string()).collect(),
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        self.send(conn_id, &write_tx, envelope::Payload::PluginRegister(reg))
+            .await;
+        match decode_envelope(&recv_frame(&mut write_rx).await).payload {
+            Some(envelope::Payload::PluginRegisterAck(ack)) => (write_tx, ack),
+            other => panic!("expected register ack, got {other:?}"),
+        }
+    }
+
+    async fn subscribe(&self, conn_id: u64, write_tx: &mpsc::Sender<Outbound>, types: &[&str]) {
+        let sub = vynkor::proto::vynkor::Subscribe {
+            event_types: types.iter().map(|t| t.to_string()).collect(),
+            ..Default::default()
+        };
+        self.send(conn_id, write_tx, envelope::Payload::Subscribe(sub))
+            .await;
+        // the router is one task: once it answers this ping, the subscribe ran
+        self.send(
+            conn_id,
+            write_tx,
+            envelope::Payload::Ping(Default::default()),
+        )
+        .await;
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+
+    fn pair(&self, id: &str, preset: vynkor::auth::grants::Preset) {
+        self.store
+            .issue(id, id, 3600, Some(&preset.grants()))
+            .unwrap();
+    }
+}
+
+#[tokio::test]
+async fn device_token_cannot_register_a_host_plugin_id() {
+    let fx = authenticated_fixture();
+    fx.pair("phone-1", vynkor::auth::grants::Preset::Owner);
+    let (_tx, ack) = fx
+        .register(1, "secrets", "phone-1", "phone-1", &["secret_set"])
+        .await;
+    assert!(!ack.accepted);
+    assert!(
+        ack.reject_reason.contains("phone-1."),
+        "{}",
+        ack.reject_reason
+    );
+    assert!(fx.registry.get("secrets").is_none());
+}
+
+#[tokio::test]
+async fn device_token_cannot_declare_host_actions() {
+    let fx = authenticated_fixture();
+    fx.pair("phone-1", vynkor::auth::grants::Preset::Owner);
+    let (_tx, ack) = fx
+        .register(
+            1,
+            "phone-1",
+            "phone-1",
+            "phone-1",
+            &["secret_set", "phone-1.geo"],
+        )
+        .await;
+    assert!(ack.accepted, "{}", ack.reject_reason);
+    let entry = fx.registry.get("phone-1").unwrap();
+    assert_eq!(entry.manifest.actions, vec!["phone-1.geo".to_string()]);
+}
+
+#[tokio::test]
+async fn plugin_scoped_token_keeps_its_id_and_actions_on_a_device() {
+    let fx = authenticated_fixture();
+    fx.pair("phone-1", vynkor::auth::grants::Preset::User);
+    let (_tx, ack) = fx
+        .register(1, "weather", "phone-1", "weather", &["forecast"])
+        .await;
+    assert!(ack.accepted, "{}", ack.reject_reason);
+    let entry = fx.registry.get("weather").unwrap();
+    assert_eq!(entry.manifest.actions, vec!["forecast".to_string()]);
+}
+
+#[tokio::test]
+async fn guest_device_subscribes_only_to_its_own_events() {
+    let fx = authenticated_fixture();
+    fx.pair("phone-1", vynkor::auth::grants::Preset::Guest);
+    let (tx, ack) = fx.register(1, "phone-1", "phone-1", "phone-1", &[]).await;
+    assert!(ack.accepted, "{}", ack.reject_reason);
+    fx.subscribe(
+        1,
+        &tx,
+        &["*", "plugin.telegram.message", "plugin.phone-1.x"],
+    )
+    .await;
+    assert_eq!(fx.bus.subscribed_patterns(), vec!["plugin.phone-1.x"]);
+}
+
+#[tokio::test]
+async fn device_with_the_logs_grant_subscribes_to_host_events() {
+    let fx = authenticated_fixture();
+    fx.pair("laptop", vynkor::auth::grants::Preset::User);
+    let (tx, ack) = fx.register(1, "laptop", "laptop", "laptop", &[]).await;
+    assert!(ack.accepted, "{}", ack.reject_reason);
+    fx.subscribe(1, &tx, &["plugin.notify.*"]).await;
+    assert_eq!(fx.bus.subscribed_patterns(), vec!["plugin.notify.*"]);
 }

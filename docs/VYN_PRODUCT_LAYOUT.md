@@ -165,7 +165,7 @@ vynkor-plugins#23 folds in), and `install.sh` is being born right now.
 | Manager | already `vynkor-manager` ✓ | dep swap to `vynkor-wire` |
 | Env vars | `VYNKOR_*` | `VYN_*` / `VYNM_*` hard cutover |
 | Paths/socket | `vynkor.sock`, `share/vynkor`, `lib/vynkor/plugins` | `vyn.sock`, `share/vyn`, `lib/vyn/plugins` (§1) |
-| Registry artifacts | GitHub raw URLs | **Cloudflare R2** behind `cdn.vynkor.dev` |
+| Registry artifacts | GitHub raw URLs | **Cloudflare R2** behind `dl.vynkor.win` |
 
 ### Phases (every phase leaves all repos green)
 
@@ -178,7 +178,7 @@ vynkor-plugins#23 folds in), and `install.sh` is being born right now.
   against the new URLs (maintainer key required). `registry.json` STAYS IN
   GIT — PR review + revocation history; R2 hosts archives only.
 - **Phase C — installer & docs sweep:** `install.sh` targets
-  `~/.config/vyn/` + `https://vynkor.dev/install.sh`; docs/tracker closure;
+  `~/.config/vyn/` + `https://vynkor.win/install.sh`; docs/tracker closure;
   AUR PKGBUILD (V-19) lands on the renamed world.
 
 ### Stage 4/A wave 1 — verified complete (2026-08-22, independent check)

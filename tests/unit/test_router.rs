@@ -8,7 +8,7 @@ use vynkor::events::bus::EventBus;
 use vynkor::ipc::connection::{out_frame, Outbound};
 use vynkor::ipc::framing::{target_as_str, Frame, FLAG_MAC_PRESENT};
 use vynkor::ipc::messages::IncomingMessage;
-use vynkor::ipc::protocol::MessageRouter;
+use vynkor::ipc::protocol::{MessageRouter, RouterContext};
 use vynkor::plugins::registry::PluginRegistry;
 use vynkor::proto::vynkor::{
     envelope, ActionRequest, Envelope, Ping, PluginManifest, PluginRegister, PluginRegisterAck,
@@ -812,27 +812,10 @@ async fn poisoned_session_key_cell_still_installs_mac_key() {
     let (router_tx, rx) = mpsc::channel::<IncomingMessage>(16);
     tokio::spawn(MessageRouter::run_with_context(
         rx,
-        Arc::clone(&reg),
-        Arc::clone(&bus),
-        None,
-        std::time::Instant::now(),
-        None,
-        None,
-        Some(Arc::clone(&mac_secret)),
-        false, // legacy_plugin_mac
-        None,
-        None,
-        None,
-        None,
-        30_000,
-        16,
-        8192,
-        None,
-        60,
-        None, // device_store
-        None,
-        None, // device_callers
-        None, // lazy_tx
+        RouterContext {
+            mac_secret: Some(Arc::clone(&mac_secret)),
+            ..RouterContext::new(Arc::clone(&reg), Arc::clone(&bus))
+        },
     ));
 
     let (write_tx, mut write_rx) = make_write_pair();
@@ -1073,37 +1056,21 @@ fn spawn_router_with_jwt_and_config_perms(
     let (tx, rx) = mpsc::channel::<IncomingMessage>(64);
     tokio::spawn(MessageRouter::run_with_context(
         rx,
-        registry,
-        event_bus,
-        Some(Arc::new(JwtValidator::new(T04_SECRET))),
-        std::time::Instant::now(),
-        None,
-        None,
-        None,
-        false, // legacy_plugin_mac
-        Some(
-            config_permissions
-                .into_iter()
-                .map(|(id, permissions)| vynkor::utils::config::PluginDef {
-                    id,
-                    permissions,
-                    ..Default::default()
-                })
-                .collect::<Vec<_>>()
-                .into(),
-        ),
-        None,
-        None,
-        None,
-        30_000,
-        16,
-        8192,
-        None,
-        60,
-        None, // device_store
-        None,
-        None, // device_callers
-        None, // lazy_tx
+        RouterContext {
+            jwt_validator: Some(Arc::new(JwtValidator::new(T04_SECRET))),
+            config_permissions: Some(
+                config_permissions
+                    .into_iter()
+                    .map(|(id, permissions)| vynkor::utils::config::PluginDef {
+                        id,
+                        permissions,
+                        ..Default::default()
+                    })
+                    .collect::<Vec<_>>()
+                    .into(),
+            ),
+            ..RouterContext::new(registry, event_bus)
+        },
     ));
     tx
 }
@@ -1245,27 +1212,11 @@ async fn unregistered_connection_error_budget_survives_map_prune() {
     let (router_tx, rx) = mpsc::channel::<IncomingMessage>(64);
     tokio::spawn(MessageRouter::run_with_context(
         rx,
-        Arc::clone(&reg),
-        Arc::clone(&bus),
-        None,
-        std::time::Instant::now(),
-        None,
-        None,
-        None,
-        false, // legacy_plugin_mac
-        None,
-        None,
-        None,
-        None,
-        30_000,
-        /* max_conn_errors */ 3,
-        /* max_tracked_error_conns */ 1,
-        None,
-        60,
-        None, // device_store
-        None,
-        None, // device_callers
-        None, // lazy_tx
+        RouterContext {
+            max_conn_errors: 3,
+            max_tracked_error_conns: 1,
+            ..RouterContext::new(Arc::clone(&reg), Arc::clone(&bus))
+        },
     ));
 
     let (tx, mut rx_out) = mpsc::channel::<Outbound>(64);
@@ -1782,7 +1733,7 @@ async fn router_accepts_device_scoped_jwt() {
 
     let env = Envelope {
         payload: Some(envelope::Payload::PluginRegister(PluginRegister {
-            plugin_id: "geo".to_string(),
+            plugin_id: "phone-7f3a.geo".to_string(),
             version: "1.0.0".to_string(),
             manifest: Some(dummy_manifest()),
             jwt_token: token,
@@ -1802,11 +1753,14 @@ async fn router_accepts_device_scoped_jwt() {
     let ack_env = decode_envelope(&frame);
     match ack_env.payload {
         Some(envelope::Payload::PluginRegisterAck(PluginRegisterAck { accepted, .. })) => {
-            assert!(accepted, "device-scoped token must authorize its plugins");
+            assert!(
+                accepted,
+                "device-scoped token must authorize the device's own ids"
+            );
         }
         other => panic!("expected PluginRegisterAck, got {:?}", other),
     }
-    let entry = reg.get("geo").expect("plugin must exist");
+    let entry = reg.get("phone-7f3a.geo").expect("plugin must exist");
     assert_eq!(
         entry.manifest.permissions,
         vec!["PERMISSION_IPC_SEND".to_string()],
@@ -2631,31 +2585,14 @@ fn spawn_router_with(
     bridge: Option<vynkor::bridge::BridgeHandle>,
     device_callers: Option<std::collections::HashMap<String, Vec<String>>>,
 ) -> mpsc::Sender<IncomingMessage> {
-    let defaults = vynkor::utils::config::Config::default();
     let (tx, rx) = mpsc::channel::<IncomingMessage>(64);
     tokio::spawn(MessageRouter::run_with_context(
         rx,
-        registry,
-        Arc::new(EventBus::new()),
-        None,
-        std::time::Instant::now(),
-        None,
-        None,
-        None,
-        false,
-        None,
-        None,
-        defaults.action_caller_rate_limit_rps,
-        defaults.action_caller_max_concurrent,
-        defaults.action_timeout_ms,
-        defaults.max_conn_errors,
-        defaults.max_tracked_error_conns,
-        defaults.session_idle_timeout_secs,
-        defaults.prune_interval_secs,
-        None,
-        bridge,
-        device_callers.map(Arc::new),
-        None,
+        RouterContext {
+            bridge,
+            device_callers: device_callers.map(Arc::new),
+            ..RouterContext::new(registry, Arc::new(EventBus::new()))
+        },
     ));
     tx
 }
@@ -2916,27 +2853,10 @@ fn spawn_router_with_defs(
     let (tx, rx) = mpsc::channel::<IncomingMessage>(64);
     tokio::spawn(MessageRouter::run_with_context(
         rx,
-        registry,
-        event_bus,
-        None,
-        std::time::Instant::now(),
-        None,
-        None,
-        None,
-        false,
-        Some(defs.into()),
-        None,
-        None,
-        None,
-        30_000,
-        16,
-        8192,
-        None,
-        60,
-        None,
-        None,
-        None,
-        None,
+        RouterContext {
+            config_permissions: Some(defs.into()),
+            ..RouterContext::new(registry, event_bus)
+        },
     ));
     tx
 }
@@ -3040,4 +2960,184 @@ async fn subscribe_is_limited_to_the_allowlist_for_config_declared_plugins() {
     assert_eq!(subs("plugin.presence.*"), vec!["automations".to_string()]);
     assert!(subs("plugin.mqtt.*").is_empty());
     std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// Registers `id` on `conn_id` and returns its write pair, ack consumed.
+async fn joined(
+    router_tx: &mpsc::Sender<IncomingMessage>,
+    conn_id: u64,
+    reg: PluginRegister,
+) -> (mpsc::Sender<Outbound>, mpsc::Receiver<Outbound>) {
+    let (write_tx, mut write_rx) = make_write_pair();
+    let env = Envelope {
+        payload: Some(envelope::Payload::PluginRegister(reg)),
+        ..Default::default()
+    };
+    router_tx
+        .send(IncomingMessage {
+            conn_id,
+            frame: make_frame("kernel", encode_envelope(env)),
+            write_tx: write_tx.clone(),
+            session_key: Arc::new(Mutex::new(None)),
+        })
+        .await
+        .unwrap();
+    match decode_envelope(&recv_frame(&mut write_rx).await).payload {
+        Some(envelope::Payload::PluginRegisterAck(a)) => assert!(a.accepted, "{}", a.reject_reason),
+        other => panic!("expected ack, got {other:?}"),
+    }
+    (write_tx, write_rx)
+}
+
+fn peer(id: &str) -> PluginRegister {
+    PluginRegister {
+        plugin_id: id.to_string(),
+        manifest: Some(PluginManifest {
+            permissions: vec!["PERMISSION_IPC_SEND".to_string()],
+            ipc_targets: vec!["phone".to_string()],
+            ..Default::default()
+        }),
+        ..Default::default()
+    }
+}
+
+#[tokio::test]
+async fn direct_device_call_cannot_take_over_another_callers_pending_action() {
+    let router_tx = spawn_router(Arc::new(PluginRegistry::new()), Arc::new(EventBus::new()));
+    let (phone_tx, mut phone_rx) = joined(
+        &router_tx,
+        1,
+        PluginRegister {
+            plugin_id: "phone".to_string(),
+            device_id: "phone".to_string(),
+            capabilities: vec!["geo".to_string()],
+            ..Default::default()
+        },
+    )
+    .await;
+    let (victim_tx, mut victim_rx) = joined(&router_tx, 2, peer("victim")).await;
+    let (evil_tx, mut evil_rx) = joined(&router_tx, 3, peer("evil")).await;
+    let send = |conn_id, target: &'static str, write_tx: mpsc::Sender<Outbound>, payload| {
+        let router_tx = router_tx.clone();
+        async move {
+            let env = Envelope {
+                payload: Some(payload),
+                ..Default::default()
+            };
+            router_tx
+                .send(IncomingMessage {
+                    conn_id,
+                    frame: make_frame(target, encode_envelope(env)),
+                    write_tx,
+                    session_key: Arc::new(Mutex::new(None)),
+                })
+                .await
+                .unwrap();
+        }
+    };
+    let request = |id: &str, action: &str, caller: &str| {
+        envelope::Payload::ActionRequest(ActionRequest {
+            action_id: id.to_string(),
+            action: action.to_string(),
+            caller_plugin_id: caller.to_string(),
+            ..Default::default()
+        })
+    };
+
+    send(2, "kernel", victim_tx, request("v-1", "phone.geo", "")).await;
+    let Some(envelope::Payload::ActionRequest(first)) =
+        decode_envelope(&recv_frame(&mut phone_rx).await).payload
+    else {
+        panic!("phone got no call")
+    };
+
+    // evil names the victim's kernel-side id and poses as the victim
+    send(
+        3,
+        "phone.geo",
+        evil_tx,
+        request(&first.action_id, "", "victim"),
+    )
+    .await;
+    let Some(envelope::Payload::ActionRequest(second)) =
+        decode_envelope(&recv_frame(&mut phone_rx).await).payload
+    else {
+        panic!("phone got no direct call")
+    };
+    assert_ne!(second.action_id, first.action_id);
+    assert_eq!(second.caller_plugin_id, "evil");
+
+    for (id, data) in [
+        (&first.action_id, "for victim"),
+        (&second.action_id, "for evil"),
+    ] {
+        let answer = envelope::Payload::ActionResponse(vynkor::proto::vynkor::ActionResponse {
+            action_id: id.clone(),
+            status: vynkor::proto::vynkor::ActionStatus::ActionOk as i32,
+            data_json: data.as_bytes().to_vec(),
+            ..Default::default()
+        });
+        send(1, "kernel", phone_tx.clone(), answer).await;
+    }
+    for (rx, id, data) in [
+        (&mut victim_rx, "v-1", "for victim"),
+        (&mut evil_rx, first.action_id.as_str(), "for evil"),
+    ] {
+        let Some(envelope::Payload::ActionResponse(r)) =
+            decode_envelope(&recv_frame(rx).await).payload
+        else {
+            panic!("no answer")
+        };
+        assert_eq!(
+            (r.action_id.as_str(), r.data_json),
+            (id, data.as_bytes().to_vec())
+        );
+    }
+}
+
+#[tokio::test]
+async fn direct_call_from_a_device_names_its_plugin_under_the_device_prefix() {
+    let router_tx = spawn_router(Arc::new(PluginRegistry::new()), Arc::new(EventBus::new()));
+    let (_phone_tx, mut phone_rx) = joined(
+        &router_tx,
+        1,
+        PluginRegister {
+            plugin_id: "phone".to_string(),
+            device_id: "phone".to_string(),
+            capabilities: vec!["geo".to_string()],
+            ..Default::default()
+        },
+    )
+    .await;
+    let (laptop_tx, _laptop_rx) = joined(
+        &router_tx,
+        2,
+        PluginRegister {
+            device_id: "laptop".to_string(),
+            ..peer("laptop")
+        },
+    )
+    .await;
+    let env = Envelope {
+        payload: Some(envelope::Payload::ActionRequest(ActionRequest {
+            action_id: "l-1".to_string(),
+            caller_plugin_id: "daemon".to_string(),
+            ..Default::default()
+        })),
+        ..Default::default()
+    };
+    router_tx
+        .send(incoming(
+            2,
+            make_frame("phone.geo", encode_envelope(env)),
+            laptop_tx,
+        ))
+        .await
+        .unwrap();
+    let Some(envelope::Payload::ActionRequest(req)) =
+        decode_envelope(&recv_frame(&mut phone_rx).await).payload
+    else {
+        panic!("phone got no call")
+    };
+    assert_eq!(req.caller_plugin_id, "laptop.daemon");
 }

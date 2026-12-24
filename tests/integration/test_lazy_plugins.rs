@@ -6,7 +6,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tokio::sync::Notify;
 use vynkor::events::bus::EventBus;
-use vynkor::ipc::protocol::MessageRouter;
+use vynkor::ipc::protocol::{MessageRouter, RouterContext};
 use vynkor::ipc::server::UdsServer;
 use vynkor::plugins::lazy::{LazyStarter, PluginStarter, SweepHandle};
 use vynkor::plugins::loader::PluginLoader;
@@ -319,27 +319,10 @@ async fn harness(opts: Opts) -> Harness {
         .unwrap();
     tokio::spawn(MessageRouter::run_with_context(
         router_rx,
-        Arc::clone(&registry),
-        Arc::new(EventBus::new()),
-        None,
-        Instant::now(),
-        None,
-        None,
-        None,
-        false,
-        None,
-        None,
-        None,
-        None,
-        30_000,
-        16,
-        8192,
-        None,
-        60,
-        None,
-        None,
-        None,
-        Some(lazy_tx),
+        RouterContext {
+            lazy_tx: Some(lazy_tx),
+            ..RouterContext::new(Arc::clone(&registry), Arc::new(EventBus::new()))
+        },
     ));
     let mut lazy = LazyStarter::new(
         Arc::clone(&registry),

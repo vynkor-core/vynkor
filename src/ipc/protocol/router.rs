@@ -70,6 +70,81 @@ pub fn command_grants(command: &str) -> Grants {
     }
 }
 
+/// Everything the router is wired to. [`RouterContext::new`] is a bare router
+/// with the limits of the default config; the kernel fills in the rest.
+pub struct RouterContext {
+    pub registry: Arc<PluginRegistry>,
+    pub event_bus: Arc<EventBus>,
+    pub jwt_validator: Option<Arc<JwtValidator>>,
+    pub start_time: Instant,
+    pub config_path: Option<String>,
+    pub event_store: Option<Arc<EventStore>>,
+    pub mac_secret: Option<Arc<Vec<u8>>>,
+    // local plugins MAC with the master secret instead of their
+    // per-plugin key (migration only, see Config::legacy_plugin_mac)
+    pub legacy_plugin_mac: bool,
+    // T-04: operator-declared `config.yaml` `permissions:` allowlist per
+    // plugin id. Registration clamps JWT/manifest-claimed permissions to
+    // this list so a token can't grant more than the operator configured
+    // `None`/missing-entry plugins (not declared in config.yaml) are left
+    // unclamped — matches `validate_plugin_def`'s existing boot-time rule
+    // that an absent/empty list means "no restriction"
+    pub config_permissions: Option<crate::plugins::reload::SharedDefs>,
+    pub ipc_rate_limit_rps: Option<u32>,
+    // R6-03: per-(caller, provider) action quota. Both None = unlimited,
+    // matching ipc_rate_limit_rps's existing opt-in convention
+    pub action_caller_rate_limit_rps: Option<u32>,
+    pub action_caller_max_concurrent: Option<u32>,
+    pub action_timeout_ms: u32,
+    pub max_conn_errors: u32,
+    pub max_tracked_error_conns: usize,
+    // R6-04: idle-timeout bound for accepted streaming sessions. None =
+    // disabled, matching action_caller_rate_limit_rps's unlimited convention
+    pub session_idle_timeout_secs: Option<u32>,
+    pub prune_interval_secs: u64,
+    // E-01: per-device credential store. When auth is on, any registration
+    // declaring a device_id must present an active row here, and the
+    // frame-MAC key for that connection derives from the row's secret
+    pub device_store: Option<Arc<crate::auth::device_store::DeviceStore>>,
+    // D-06: relay for `role: client` kernels — frames whose target is not
+    // in the local registry fall through to the remote host
+    pub bridge: Option<BridgeHandle>,
+    // D-06 (host): per-device allowlist of local plugins that may call
+    // host actions (Config::device_callers). None = no filtering
+    pub device_callers: Option<Arc<HashMap<String, Vec<String>>>>,
+    // lazy plugins: dormant-action calls are queued here to be woken
+    pub lazy_tx: Option<mpsc::Sender<WakeRequest>>,
+}
+
+impl RouterContext {
+    pub fn new(registry: Arc<PluginRegistry>, event_bus: Arc<EventBus>) -> Self {
+        let defaults = crate::utils::config::Config::default();
+        Self {
+            registry,
+            event_bus,
+            jwt_validator: None,
+            start_time: Instant::now(),
+            config_path: None,
+            event_store: None,
+            mac_secret: None,
+            legacy_plugin_mac: false,
+            config_permissions: None,
+            ipc_rate_limit_rps: None,
+            action_caller_rate_limit_rps: defaults.action_caller_rate_limit_rps,
+            action_caller_max_concurrent: defaults.action_caller_max_concurrent,
+            action_timeout_ms: defaults.action_timeout_ms,
+            max_conn_errors: defaults.max_conn_errors,
+            max_tracked_error_conns: defaults.max_tracked_error_conns,
+            session_idle_timeout_secs: defaults.session_idle_timeout_secs,
+            prune_interval_secs: defaults.prune_interval_secs,
+            device_store: None,
+            bridge: None,
+            device_callers: None,
+            lazy_tx: None,
+        }
+    }
+}
+
 pub struct MessageRouter;
 
 impl MessageRouter {
@@ -79,79 +154,14 @@ impl MessageRouter {
         event_bus: Arc<EventBus>,
         jwt_validator: Option<Arc<JwtValidator>>,
     ) {
-        let defaults = crate::utils::config::Config::default();
-        Self::run_with_context(
-            rx,
-            registry,
-            event_bus,
+        let ctx = RouterContext {
             jwt_validator,
-            Instant::now(),
-            None,
-            None,
-            None,
-            false,
-            None,
-            None,
-            defaults.action_caller_rate_limit_rps,
-            defaults.action_caller_max_concurrent,
-            defaults.action_timeout_ms,
-            defaults.max_conn_errors,
-            defaults.max_tracked_error_conns,
-            defaults.session_idle_timeout_secs,
-            defaults.prune_interval_secs,
-            None,
-            None,
-            None,
-            None,
-        )
-        .await
+            ..RouterContext::new(registry, event_bus)
+        };
+        Self::run_with_context(rx, ctx).await
     }
 
-    #[allow(clippy::too_many_arguments)]
-    pub async fn run_with_context(
-        mut rx: mpsc::Receiver<IncomingMessage>,
-        registry: Arc<PluginRegistry>,
-        event_bus: Arc<EventBus>,
-        jwt_validator: Option<Arc<JwtValidator>>,
-        start_time: Instant,
-        config_path: Option<String>,
-        event_store: Option<Arc<EventStore>>,
-        mac_secret: Option<Arc<Vec<u8>>>,
-        // local plugins MAC with the master secret instead of their
-        // per-plugin key (migration only, see Config::legacy_plugin_mac)
-        legacy_plugin_mac: bool,
-        // T-04: operator-declared `config.yaml` `permissions:` allowlist per
-        // plugin id. Registration clamps JWT/manifest-claimed permissions to
-        // this list so a token can't grant more than the operator configured
-        // `None`/missing-entry plugins (not declared in config.yaml) are left
-        // unclamped — matches `validate_plugin_def`'s existing boot-time rule
-        // that an absent/empty list means "no restriction"
-        config_permissions: Option<crate::plugins::reload::SharedDefs>,
-        ipc_rate_limit_rps: Option<u32>,
-        // R6-03: per-(caller, provider) action quota. Both None = unlimited,
-        // matching ipc_rate_limit_rps's existing opt-in convention
-        action_caller_rate_limit_rps: Option<u32>,
-        action_caller_max_concurrent: Option<u32>,
-        action_timeout_ms: u32,
-        max_conn_errors: u32,
-        max_tracked_error_conns: usize,
-        // R6-04: idle-timeout bound for accepted streaming sessions. None =
-        // disabled, matching action_caller_rate_limit_rps's unlimited convention
-        session_idle_timeout_secs: Option<u32>,
-        prune_interval_secs: u64,
-        // E-01: per-device credential store. When auth is on, any registration
-        // declaring a device_id must present an active row here, and the
-        // frame-MAC key for that connection derives from the row's secret
-        device_store: Option<Arc<crate::auth::device_store::DeviceStore>>,
-        // D-06: relay for `role: client` kernels — frames whose target is not
-        // in the local registry fall through to the remote host
-        bridge: Option<BridgeHandle>,
-        // D-06 (host): per-device allowlist of local plugins that may call
-        // host actions (Config::device_callers). None = no filtering
-        device_callers: Option<Arc<HashMap<String, Vec<String>>>>,
-        // lazy plugins: dormant-action calls are queued here to be woken
-        lazy_tx: Option<mpsc::Sender<WakeRequest>>,
-    ) {
+    pub async fn run_with_context(mut rx: mpsc::Receiver<IncomingMessage>, ctx: RouterContext) {
         // per-connection protocol-error budget. A connection that produces a burst
         // of malformed/denied/unhandled messages (which each generate an error
         // response) gets throttled: further messages are dropped without a reply,
@@ -168,7 +178,7 @@ impl MessageRouter {
 
         // per-connection IPC send rate limiter keyed by conn_id
         let ipc_limiter: Option<Arc<DefaultKeyedRateLimiter<u64>>> =
-            ipc_rate_limit_rps.and_then(|rps| {
+            ctx.ipc_rate_limit_rps.and_then(|rps| {
                 NonZeroU32::new(rps).map(|r| Arc::new(RateLimiter::keyed(Quota::per_second(r))))
             });
 
@@ -176,7 +186,7 @@ impl MessageRouter {
         // hammering one provider doesn't burn a caller's budget against an
         // unrelated provider it also legitimately calls
         let action_limiter: Option<Arc<DefaultKeyedRateLimiter<(String, String)>>> =
-            action_caller_rate_limit_rps.and_then(|rps| {
+            ctx.action_caller_rate_limit_rps.and_then(|rps| {
                 NonZeroU32::new(rps).map(|r| Arc::new(RateLimiter::keyed(Quota::per_second(r))))
             });
 
@@ -184,7 +194,7 @@ impl MessageRouter {
         // periodic eviction this keyed state grows for the life of the
         // process (AUDIT M-01). Evict idle keys on the same cadence as the
         // error-budget map prune
-        let mut prune_tick = tokio::time::interval(Duration::from_secs(prune_interval_secs));
+        let mut prune_tick = tokio::time::interval(Duration::from_secs(ctx.prune_interval_secs));
         prune_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
 
         loop {
@@ -197,7 +207,7 @@ impl MessageRouter {
                     if let Some(limiter) = &action_limiter {
                         limiter.retain_recent();
                     }
-                    for expired in registry.sweep_expired_actions(Instant::now()) {
+                    for expired in ctx.registry.sweep_expired_actions(Instant::now()) {
                         let response = Envelope {
                             payload: Some(envelope::Payload::ActionResponse(ActionResponse {
                                 action_id: expired.original_action_id,
@@ -209,16 +219,16 @@ impl MessageRouter {
                         };
                         send_envelope(&expired.requester_write_tx, response);
                     }
-                    if let Some(idle_secs) = session_idle_timeout_secs {
+                    if let Some(idle_secs) = ctx.session_idle_timeout_secs {
                         let idle_timeout = Duration::from_secs(idle_secs as u64);
                         for (internal_id, pending) in
-                            registry.sweep_idle_sessions(Instant::now(), idle_timeout)
+                            ctx.registry.sweep_idle_sessions(Instant::now(), idle_timeout)
                         {
                             // sweep already removed the entry; pass it straight
                             // through rather than re-taking (abort_stream re-takes
                             // and would no-op on the already-removed slot)
                             notify_forced_termination(
-                                &registry,
+                                &ctx.registry,
                                 &internal_id,
                                 pending,
                                 "idle timeout",
@@ -267,7 +277,7 @@ impl MessageRouter {
                 }
             };
 
-            if error_counts.get(&conn_id).map(|(c, _)| *c).unwrap_or(0) >= max_conn_errors {
+            if error_counts.get(&conn_id).map(|(c, _)| *c).unwrap_or(0) >= ctx.max_conn_errors {
                 if is_throttle_exempt(&msg.frame) {
                     debug!(
                         conn_id,
@@ -284,7 +294,8 @@ impl MessageRouter {
             // read for observability only — routing stays payload-free
             // (zero-parse); a raw/undecodable payload just logs an empty id
             let trace_mid = envelope_message_id(&msg.frame);
-            let trace_sender = registry
+            let trace_sender = ctx
+                .registry
                 .get_by_conn_id(msg.conn_id)
                 .map(|e| e.plugin_id.clone())
                 .unwrap_or_default();
@@ -300,50 +311,38 @@ impl MessageRouter {
             let errored = match target.as_str() {
                 "kernel" => {
                     counter!("messages_routed_total", "routing" => "kernel").increment(1);
-                    Self::handle_kernel_message(
-                        msg,
-                        &registry,
-                        &event_bus,
-                        &jwt_validator,
-                        start_time,
-                        config_path.as_deref(),
-                        event_store.as_ref(),
-                        &mac_secret,
-                        legacy_plugin_mac,
-                        config_permissions.as_ref(),
-                        action_limiter.as_deref(),
-                        action_caller_max_concurrent,
-                        action_timeout_ms,
-                        device_store.as_deref(),
-                        bridge.as_ref(),
-                        device_callers.as_deref(),
-                        lazy_tx.as_ref(),
-                    )
-                    .await
+                    Self::handle_kernel_message(msg, &ctx, action_limiter.as_deref()).await
                 }
                 "*" => {
                     counter!("messages_routed_total", "routing" => "broadcast").increment(1);
-                    Self::broadcast(msg, &trace_mid, &registry).await
+                    Self::broadcast(msg, &trace_mid, &ctx.registry).await
                 }
                 plugin_id => {
                     counter!("messages_routed_total", "routing" => "forward").increment(1);
-                    Self::forward(msg, plugin_id, &trace_mid, &registry, bridge.as_ref()).await
+                    Self::forward(
+                        msg,
+                        plugin_id,
+                        &trace_mid,
+                        &ctx.registry,
+                        ctx.bridge.as_ref(),
+                    )
+                    .await
                 }
             };
 
             if errored {
                 let now = Instant::now();
-                if error_counts.len() >= max_tracked_error_conns {
+                if error_counts.len() >= ctx.max_tracked_error_conns {
                     error_counts
                         .retain(|_, (_, last)| now.duration_since(*last) < ERROR_BUDGET_IDLE_TTL);
                 }
                 let entry = error_counts.entry(conn_id).or_insert((0, now));
                 entry.0 += 1;
                 entry.1 = now;
-                if entry.0 == max_conn_errors {
+                if entry.0 == ctx.max_conn_errors {
                     warn!(
                         conn_id,
-                        threshold = max_conn_errors,
+                        threshold = ctx.max_conn_errors,
                         "connection exceeded protocol-error budget; throttling further messages"
                     );
                     counter!("ipc_throttled_connections_total").increment(1);
@@ -400,6 +399,11 @@ impl MessageRouter {
                         ))
                     };
                 }
+                // removed while connected: the session has a few seconds left
+                // until the periodic recheck closes it
+                Ok(None) if store.was_removed(sender_device_id).unwrap_or(true) => {
+                    return Some(format!("device {sender_device_id} was removed"));
+                }
                 Ok(None) => {}
             }
         }
@@ -411,28 +415,32 @@ impl MessageRouter {
         None
     }
 
-    // 12 params mirror the kernel's wired components; collapsing them into a
-    // config struct is MA-06's scope, not this lint
-    #[allow(clippy::too_many_arguments)]
     async fn handle_kernel_message(
         msg: IncomingMessage,
-        registry: &PluginRegistry,
-        event_bus: &EventBus,
-        jwt_validator: &Option<Arc<JwtValidator>>,
-        start_time: Instant,
-        config_path: Option<&str>,
-        event_store: Option<&Arc<EventStore>>,
-        mac_secret: &Option<Arc<Vec<u8>>>,
-        legacy_plugin_mac: bool,
-        config_permissions: Option<&crate::plugins::reload::SharedDefs>,
+        ctx: &RouterContext,
         action_limiter: Option<&DefaultKeyedRateLimiter<(String, String)>>,
-        action_caller_max_concurrent: Option<u32>,
-        action_timeout_ms: u32,
-        device_store: Option<&crate::auth::device_store::DeviceStore>,
-        bridge: Option<&BridgeHandle>,
-        device_callers: Option<&HashMap<String, Vec<String>>>,
-        lazy_tx: Option<&mpsc::Sender<WakeRequest>>,
     ) -> bool {
+        let registry: &PluginRegistry = &ctx.registry;
+        let event_bus: &EventBus = &ctx.event_bus;
+        let RouterContext {
+            jwt_validator,
+            mac_secret,
+            start_time,
+            legacy_plugin_mac,
+            action_caller_max_concurrent,
+            action_timeout_ms,
+            ..
+        } = ctx;
+        let (start_time, legacy_plugin_mac) = (*start_time, *legacy_plugin_mac);
+        let (action_caller_max_concurrent, action_timeout_ms) =
+            (*action_caller_max_concurrent, *action_timeout_ms);
+        let config_path = ctx.config_path.as_deref();
+        let event_store = ctx.event_store.as_ref();
+        let config_permissions = ctx.config_permissions.as_ref();
+        let device_store = ctx.device_store.as_deref();
+        let bridge = ctx.bridge.as_ref();
+        let device_callers = ctx.device_callers.as_deref();
+        let lazy_tx = ctx.lazy_tx.as_ref();
         let envelope = match Envelope::decode(msg.frame.payload.as_ref()) {
             Ok(e) => e,
             Err(_) => {
@@ -493,6 +501,43 @@ impl MessageRouter {
                             if claims.sub != plugin_id && !device_match {
                                 send_register_reject(&msg.write_tx, "token plugin_id mismatch");
                                 return true;
+                            }
+                            // the device's own credential speaks for the
+                            // device only. A host plugin id or a bare action
+                            // name would let any paired phone receive calls
+                            // meant for the host's plugins; a plugin that runs
+                            // on a device under a bare id needs its own token
+                            // (`vyn token mint`, sub == plugin_id)
+                            if claims.sub != plugin_id
+                                && !plugin_id
+                                    .strip_prefix(&reg.device_id)
+                                    .is_some_and(|rest| rest.starts_with('.'))
+                            {
+                                warn!(
+                                    plugin_id = %plugin_id,
+                                    device_id = %reg.device_id,
+                                    "registration rejected: a device token cannot claim this id"
+                                );
+                                send_register_reject(
+                                    &msg.write_tx,
+                                    &format!(
+                                        "a device token may only register '{0}' or '{0}.<name>'",
+                                        reg.device_id
+                                    ),
+                                );
+                                return true;
+                            }
+                            if device_match {
+                                let own = format!("{}.", reg.device_id);
+                                let before = manifest.actions.len();
+                                manifest.actions.retain(|a| a.starts_with(&own));
+                                if manifest.actions.len() < before {
+                                    warn!(
+                                        plugin_id = %plugin_id,
+                                        dropped = before - manifest.actions.len(),
+                                        "device declared actions outside its own prefix, dropped"
+                                    );
+                                }
                             }
                             // token fields take precedence over manifest declaration
                             manifest.permissions = claims.permissions;
@@ -759,6 +804,7 @@ impl MessageRouter {
                         sub.event_types,
                         config_permissions,
                     );
+                    let types = device_subscriptions(&entry, types, device_store);
                     // FND-10: a `since` asks for the ordered, resumable
                     // stream (a bridged device kernel); without a store it
                     // degrades to live delivery
@@ -1551,12 +1597,29 @@ impl MessageRouter {
         }
         match resolved {
             Some(entry) => {
-                // for device caps via direct target with empty action (mux single-WS),
-                // create a pending so the ActionResponse can be routed back to the caller
-                // this mirrors the kernel-routed ActionRequest pending path
-                if let Ok(env) = Envelope::decode(msg.frame.payload.as_ref()) {
-                    if let Some(envelope::Payload::ActionRequest(req)) = env.payload {
+                // A directly addressed ActionRequest is rewritten, everything else
+                // is relayed byte for byte. caller_plugin_id is stamped from the
+                // authenticated sender as on the kernel-routed path: providers
+                // decide by it. For device caps with an empty action (mux
+                // single-WS) a pending entry routes the ActionResponse back, under
+                // a kernel-minted id: the sender's own could name, and overwrite,
+                // another caller's entry
+                let mut payload = msg.frame.payload.clone();
+                let mut crc32 = msg.frame.crc32;
+                let decoded = (msg.frame.flags & FLAG_RAW_BINARY == 0)
+                    .then(|| Envelope::decode(msg.frame.payload.as_ref()).ok())
+                    .flatten();
+                if let Some(mut env) = decoded {
+                    if let Some(envelope::Payload::ActionRequest(req)) = env.payload.as_mut() {
+                        req.caller_plugin_id = match registry.get_device(&sender_id) {
+                            Some(_) => DeviceCaller::new(&sender_id, &req.caller_plugin_id).scoped,
+                            None => sender_id.clone(),
+                        };
                         if req.action.is_empty() && plugin_id.contains('.') {
+                            let internal_id = format!(
+                                "kact-{}",
+                                ACTION_CORRELATION_SEQ.fetch_add(1, Ordering::Relaxed)
+                            );
                             let pending = PendingAction {
                                 requester_write_tx: msg.write_tx.clone(),
                                 original_action_id: req.action_id.clone(),
@@ -1567,8 +1630,11 @@ impl MessageRouter {
                                 session_accepted: false,
                                 last_activity: Instant::now(),
                             };
-                            registry.register_pending_action(req.action_id.clone(), pending);
+                            registry.register_pending_action(internal_id.clone(), pending);
+                            req.action_id = internal_id;
                         }
+                        payload = env.encode_to_vec().into();
+                        crc32 = crc32fast::hash(&payload);
                     }
                 }
                 // strip FLAG_MAC_PRESENT: the recipient's write_loop re-tags with its own
@@ -1577,10 +1643,10 @@ impl MessageRouter {
                 let frame = Frame {
                     magic: msg.frame.magic,
                     flags: msg.frame.flags & !crate::ipc::framing::FLAG_MAC_PRESENT,
-                    length: msg.frame.length,
+                    length: payload.len() as u32,
                     target: msg.frame.target,
-                    crc32: msg.frame.crc32,
-                    payload: msg.frame.payload.clone(),
+                    crc32,
+                    payload,
                     mac: None,
                 };
                 // non-blocking send: a slow/full target must not block the router
@@ -1714,6 +1780,45 @@ fn allowed_subscriptions(
             plugin_id,
             ?denied,
             "subscription refused: not in plugin.json events or allowed_events"
+        );
+        counter!("event_subscriptions_denied_total").increment(denied.len() as u64);
+    }
+    ok
+}
+
+/// A device reads host events only with `plugins.logs`: events carry the same
+/// plugin output the logs do (incoming messages, notifications). Without the
+/// grant it keeps its own `plugin.<device>.*`. Entries without a device row
+/// (local plugins, a kernel without auth) are not judged here.
+fn device_subscriptions(
+    entry: &crate::plugins::registry::PluginEntry,
+    requested: Vec<String>,
+    store: Option<&crate::auth::device_store::DeviceStore>,
+) -> Vec<String> {
+    let Some(store) = store else {
+        return requested;
+    };
+    let may_read = match store.record(&entry.device_id) {
+        Ok(None) => !store.was_removed(&entry.device_id).unwrap_or(true),
+        Ok(Some(row)) => {
+            row.status(now_unix_secs()) == DeviceStatus::Active
+                && record_grants(&row).contains(&Grant::PluginsLogs)
+        }
+        // fail closed, as the command gate does
+        Err(_) => false,
+    };
+    if may_read {
+        return requested;
+    }
+    let own = format!("plugin.{}.*", entry.plugin_id);
+    let (ok, denied): (Vec<String>, Vec<String>) = requested
+        .into_iter()
+        .partition(|t| crate::events::pattern::covers(&own, t));
+    if !denied.is_empty() {
+        warn!(
+            plugin_id = %entry.plugin_id,
+            ?denied,
+            "subscription refused: the device lacks the plugins.logs grant"
         );
         counter!("event_subscriptions_denied_total").increment(denied.len() as u64);
     }

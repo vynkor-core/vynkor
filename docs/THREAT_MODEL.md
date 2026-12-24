@@ -63,8 +63,7 @@ Denied by:
   rate limit keyed on the verified `sub`).
 - Protocol-version major-mismatch reject (`ERR_PROTOCOL_MISMATCH`, D-03).
 
-Residual: brute force of a weak or leaked shared secret (no per-device
-revocation until D-18); low-severity dependency advisories (S4) and internal
+Residual: brute force of a weak or leaked shared secret (D-18); low-severity dependency advisories (S4) and internal
 detail in plugin-facing errors (S5) aid recon. S2 (events DB in per-user private dir — was `/tmp/vyn`, fixed PR #35)
 and S3 (`crossbeam-epoch` RUSTSEC) are closed: the event DB now lives in the
 per-user private runtime dir (0o700, PR #35, 2026-08-18) and `crossbeam-epoch`
@@ -78,14 +77,16 @@ OS process and speaks the frame protocol like any other plugin.
 Denied by:
 
 - Sandbox: private user/network/PID/mount namespaces via the `vyn __shim`,
-  RLIMIT caps (`NPROC=1024`, `AS=512MiB`), Landlock `max_fs_access`, and a
+  a process cap (cgroup `pids.max`, 1024 by default) and a memory cap
+  (`RLIMIT_AS`, 2048 MiB by default), Landlock `max_fs_access`, and a
   seccomp denylist (ptrace, bpf, keyrings, module loading, mount-escape,
   `open_by_handle_at`, ...). A violation kills the plugin (`SIGSYS`); a plugin
   that cannot be restricted is killed, never run unrestricted.
   `sandbox_network: true` drops only the network namespace, for plugins
   declaring `PERMISSION_NETWORK` that must open their own sockets; it is the
   alternative to running them with `sandbox: false`, which drops everything
-  above.
+  above. The process cap needs a writable cgroup v2 subtree with the `pids`
+  controller; without one the kernel warns and the plugin runs uncapped.
 - Permissions default-deny + `ipc_targets` allowlist: it reaches only
   explicitly named targets.
 - Event subscriptions are allowlisted for config-declared plugins: plugin.json
@@ -94,8 +95,8 @@ Denied by:
   events, e.g. incoming chat messages) unless the operator granted it.
 - Same-user IPC (D-03): cross-user sends denied.
 - Frame MAC: it cannot forge frames under another plugin's identity.
-- Zero-parse routing: the kernel never deserializes payloads to route, and no
-  plugin sees another plugin's frame contents.
+- Routing by frame header: the target comes from the header, not the payload,
+  and no plugin sees another plugin's frame contents.
 - Registry/event-store writes are kernel-side; a plugin cannot corrupt them
   from the wire.
 
@@ -121,12 +122,18 @@ Denied by:
 - The channel itself is TLS + frame-MAC, so a compromised device cannot replay
   another device's traffic.
 
-Residual: a stolen device token's blast radius is bounded by per-device
-permissions + short exp, but revocation is per-secret, not per-device: every
-device shares the one HS256 `jwt_secret`, so a leaked secret can mint for any
-device until D-18 (ed25519 enrollment + per-device revocation, deferred).
-Multi-user enforcement is deferred (D-23); today a co-user's plugin could
-subscribe to `*` events.
+- Identity: a device token registers `<device>` or `<device>.<name>` only, and
+  declares actions under that prefix only. It cannot take a host plugin's id
+  or action name, even a free one.
+- Events: without the `plugins.logs` grant a device subscribes to its own
+  `plugin.<device>.*` only, so a guest phone does not read host events.
+- Per-device revocation: `vyn device revoke` and `vyn device remove` cut the
+  registration, the live session and the HTTP API for that device alone. A
+  removed id stays refused until its last credential would have expired.
+
+Residual: every device JWT is signed with the one HS256 `jwt_secret`, so a
+leaked *secret* (not a leaked device token) can mint for any device until D-18
+(ed25519 enrollment, deferred). Multi-user enforcement is deferred (D-23).
 
 ### 4. malicious prompt
 
@@ -174,15 +181,16 @@ schema it reads.
 | Least-privilege AI | restricted JWT + `ipc_targets` allowlist; `params_schema` validation; rate/spend caps; audit log | **SHIPPED** | D-07/D-08/D-09, §21 |
 | Sandbox (supporting) | namespaces, Landlock, seccomp denylist, RLIMIT caps, `pids.max` | **SHIPPED** | R9-03/R9-04 |
 | Protocol versioning (supporting) | major-mismatch reject with `ERR_PROTOCOL_MISMATCH` | **SHIPPED** | D-03 |
-| ed25519 enrollment + per-device revocation | replaces the shared HS256 secret for device identity | **DEFERRED** | D-18 |
+| Per-device revocation | `vyn device revoke` / `remove`: store row checked at registration, on live sessions and per HTTP request | **SHIPPED** | E-01/K3 |
+| ed25519 enrollment | replaces the shared HS256 secret for device identity | **DEFERRED** | D-18 |
 | Multi-user enforcement | event-bus user-scoping, per-user AI sessions; the `user_id` seam is already in place | **DEFERRED** | D-23 |
 
 ## Residual risk / deferred
 
 - **Shared-secret device identity.** All devices share one HS256 `jwt_secret`;
-  there is no per-device revocation. A leaked secret, or a stolen token used
-  inside its short `exp`, can impersonate any device. Bounded today by per-device
-  claims + short exp; the real fix is D-18 (ed25519), deferred.
+  a leaked secret can impersonate any device. A stolen device token impersonates
+  that device only, until it is revoked, removed or expires. The fix for the
+  shared secret is D-18 (ed25519), deferred.
 - **Single-user enforcement.** Same-user IPC is live (D-03), but event-bus
   user-scoping is not (D-23 deferred). With co-users on one kernel, a plugin
   could subscribe to `*` events.

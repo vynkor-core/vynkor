@@ -73,7 +73,12 @@ pub async fn auth_middleware(
                     grants,
                 }
             }
-            Ok(None) => Caller::Other,
+            // `vyn device remove` drops the row, not the JWT the device holds
+            Ok(None) => match store.was_removed(&claims.sub) {
+                Ok(false) => Caller::Other,
+                Ok(true) => return Err(StatusCode::UNAUTHORIZED),
+                Err(_) => return Err(StatusCode::INTERNAL_SERVER_ERROR),
+            },
         },
         None => Caller::Other,
     };

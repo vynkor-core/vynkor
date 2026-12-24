@@ -224,6 +224,16 @@ path_hint() {
     info "echo 'export PATH=\"${BIN_DIR}:\$PATH\"' >> ~/.bashrc   # or ~/.zshrc"
 }
 
+# Ubuntu 23.10+ refuses the plugin sandbox to programs without an AppArmor profile.
+# Only root can add one, and this script never uses sudo: it prints the command.
+apparmor_hint() {
+    local flag=/proc/sys/kernel/apparmor_restrict_unprivileged_userns
+    [[ -r "${flag}" && "$(cat "${flag}")" == 1 ]] || return 0
+    [[ -e /etc/apparmor.d/vynkor-vyn ]] && return 0
+    warn "one more step: this system blocks the plugin sandbox until you allow it. Run once:"
+    info "printf 'abi <abi/4.0>,\\ninclude <tunables/global>\\nprofile vynkor-vyn \"${BIN_DIR}/vyn\" flags=(unconfined) {\\n  userns,\\n}\\n' | sudo tee /etc/apparmor.d/vynkor-vyn >/dev/null && sudo apparmor_parser -r /etc/apparmor.d/vynkor-vyn"
+}
+
 main() {
     while [[ $# -gt 0 ]]; do
         case "$1" in
@@ -267,13 +277,15 @@ main() {
 
     setup_config
     path_hint
+    apparmor_hint
 
     step "done"
     echo
     info "Next:"
-    info "  vyn start --config ${CONFIG_FILE}"
+    [[ "${WITH_VYNM}" -eq 1 ]] && info "  vynm install weather"
+    info "  vyn start"
     info "  vyn status"
-    [[ "${WITH_VYNM}" -eq 1 ]] && info "  vynm install ai network database"
+    info "  vyn call weather_now '{\"lat\": 52.52, \"lon\": 13.41}'"
     info "  vyn device connect --name my-phone   # pair the Android app"
 }
 

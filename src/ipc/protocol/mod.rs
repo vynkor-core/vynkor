@@ -2,7 +2,7 @@ pub(crate) mod helpers;
 pub(crate) mod router;
 
 // Re-export MessageRouter for backward compatibility
-pub use router::MessageRouter;
+pub use router::{MessageRouter, RouterContext};
 // Re-export helpers used by other modules (e.g. events/bus.rs)
 pub(crate) use helpers::kernel_message_id;
 
