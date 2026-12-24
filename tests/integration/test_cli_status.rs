@@ -38,7 +38,8 @@ fn status_needs_no_token_on_the_host_that_has_the_secret() {
         .arg(path("config.yaml"))
         .spawn()
         .expect("failed to spawn vyn binary");
-    // the status command finds the kernel by its pid file; --foreground writes none
+    // the status command finds the kernel by its pid file, which the kernel writes
+    // itself a moment after it starts
     fs::write(path("vyn.pid"), kernel.id().to_string()).unwrap();
 
     let start = Instant::now();
@@ -55,7 +56,14 @@ fn status_needs_no_token_on_the_host_that_has_the_secret() {
             String::from_utf8_lossy(&out.stderr)
         );
         // the API comes up a moment after the process
-        let up = !said.contains("kernel not running") && !said.contains("cannot read TLS");
+        // (and the pid file is empty for an instant while the kernel rewrites it)
+        let up = [
+            "kernel not running",
+            "vynkor is not running",
+            "cannot read TLS",
+        ]
+        .iter()
+        .all(|not_yet| !said.contains(not_yet));
         if up || start.elapsed() > Duration::from_secs(10) {
             break said;
         }
