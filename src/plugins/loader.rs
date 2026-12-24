@@ -109,6 +109,12 @@ impl PluginLoader {
         // Validate manifests up front and collect dependency info.
         let mut manifests: HashMap<&str, Option<InstallManifest>> = HashMap::new();
         let mut refused: HashSet<&str> = HashSet::new();
+        // the refused ids this load is about; the others keep their state
+        let refuse = |id: &str, why: String| {
+            if only.is_none_or(|o| o.contains(id)) {
+                manager.record_failure(id, why);
+            }
+        };
         let mut lazy_specs: HashMap<&str, Vec<ActionSpec>> = HashMap::new();
 
         for def in defs {
@@ -155,6 +161,7 @@ impl PluginLoader {
                 }
                 Err(e) => {
                     warn!(id = %def.id, error = %e, "refusing to load plugin — skipping");
+                    refuse(&def.id, e.to_string());
                     refused.insert(&def.id);
                 }
             }
@@ -182,6 +189,10 @@ impl PluginLoader {
                         dep,
                         "refusing plugin — required dep is not in config"
                     );
+                    refuse(
+                        &def.id,
+                        format!("needs plugin '{dep}', which is not installed"),
+                    );
                     refused.insert(&def.id);
                     break;
                 }
@@ -197,6 +208,7 @@ impl PluginLoader {
             Err(cycle) => {
                 for id in &cycle {
                     warn!(id, "refusing plugin — circular dependency detected");
+                    refuse(id, format!("plugins need each other: {}", cycle.join(", ")));
                     refused.insert(id);
                 }
                 // Fall back to the non-cycle nodes in config order.
@@ -246,6 +258,11 @@ impl PluginLoader {
                     lazy_configs.insert(def.id.clone(), config);
                     continue;
                 }
+            }
+
+            if manager.is_stopped_by_user(&def.id) {
+                info!(id = %def.id, "plugin was stopped by the user — leaving it off");
+                continue;
             }
 
             info!(id = %def.id, binary = %def.binary, "spawning plugin");

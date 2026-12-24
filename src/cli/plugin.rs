@@ -172,7 +172,7 @@ pub fn render_status_table(
     now: u64,
     health: &std::collections::HashMap<String, String>,
 ) -> String {
-    let mut rows: Vec<(bool, String, String, String, String)> = plugins
+    let mut rows: Vec<(bool, String, String, String, String, String)> = plugins
         .iter()
         .map(|p| {
             let id = p["plugin_id"].as_str().unwrap_or("?").to_string();
@@ -182,10 +182,12 @@ pub fn render_status_table(
                 Some(t) if t > 0 && t <= now => human_age(now - t),
                 _ => "-".to_string(),
             };
-            // "registered" = connected; "stopped" / "lazy" = declared only.
+            // "registered" = connected, the rest = declared only
             let ok = matches!(state.as_str(), "registered" | "lazy")
                 && health.get(&id).is_none_or(|h| h == "ok" || h == "-");
-            (ok, id, state, device, since)
+            // why it failed, or crashed before the restart under way
+            let why = p["failure"]["message"].as_str().unwrap_or("").to_string();
+            (ok, id, state, device, since, why)
         })
         .collect();
     rows.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
@@ -200,8 +202,12 @@ pub fn render_status_table(
     }
     let mut out = out.trim_end().to_string();
     out.push('\n');
-    for (ok, id, state, device, since) in &rows {
-        let mark = if *ok { "" } else { " !" };
+    for (ok, id, state, device, since, why) in &rows {
+        let mark = match (*ok, why.is_empty()) {
+            (true, _) => String::new(),
+            (false, true) => " !".to_string(),
+            (false, false) => format!(" ! {why}"),
+        };
         let line = if with_health {
             let h = health.get(id).map(String::as_str).unwrap_or("");
             format!("{id:<w$}  {state:<10} {device:<10} {since:<8} {h}{mark}")
@@ -535,5 +541,17 @@ mod tests {
             "{t}"
         );
         assert_eq!(lines[5], "4 plugin(s), 2 running, 1 not running");
+    }
+
+    #[test]
+    fn status_table_says_why_a_plugin_failed() {
+        let plugins = serde_json::json!([
+            {"plugin_id": "agent", "state": "failed", "registered_at": 0, "device_id": "local",
+             "failure": {"message": "exited with code 3", "exit_code": 3, "at": 1}}
+        ]);
+        let t = render_status_table(plugins.as_array().unwrap(), 10, &Default::default());
+        let line = t.lines().nth(1).unwrap();
+        assert!(line.contains("failed"), "{t}");
+        assert!(line.ends_with("! exited with code 3"), "{t}");
     }
 }

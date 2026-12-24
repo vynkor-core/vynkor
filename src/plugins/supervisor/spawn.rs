@@ -417,6 +417,9 @@ impl PluginSupervisor {
 
         let tx = self.event_tx.clone();
         let id = plugin_id.clone();
+        let entries = Arc::clone(&self.entries);
+        let forced_restarts = Arc::clone(&self.forced_restarts);
+        let failures = Arc::clone(&self.failures);
         #[cfg(target_os = "linux")]
         let cgroup_for_cleanup = cgroup_path.clone();
         tokio::spawn(async move {
@@ -444,6 +447,16 @@ impl PluginSupervisor {
                     }
                     tokio::time::sleep(Duration::from_millis(50)).await;
                 }
+            }
+            // recorded here and not in monitor_loop, which sleeps through other
+            // plugins' backoffs. An exit the kernel asked for (stop, manual
+            // restart) or of a replaced instance is not a failure
+            let is_current = entries.get(&id).is_some_and(|e| e.epoch == epoch);
+            if is_current && !forced_restarts.contains_key(&id) {
+                match PluginFailure::from_exit(&status, shim_pid.is_some()) {
+                    Some(f) => failures.insert(id.clone(), f),
+                    None => failures.remove(&id).map(|(_, f)| f),
+                };
             }
             let success = status.map(|s| s.success()).unwrap_or(false);
             // B2: the tree is reaped and the scope is gone — publish the exit

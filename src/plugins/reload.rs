@@ -143,6 +143,9 @@ impl Reloader {
         for id in d.removed.iter().chain(&d.changed) {
             self.stop(id).await;
         }
+        for id in &d.removed {
+            self.manager.forget(id);
+        }
         self.defs.replace(new.clone());
         let start: HashSet<String> = d.added.iter().chain(&d.changed).cloned().collect();
         if !start.is_empty() {

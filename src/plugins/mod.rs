@@ -1,3 +1,4 @@
+pub mod failure;
 pub mod fsaccess;
 pub mod lazy;
 pub mod lazy_manifest;
@@ -11,4 +12,5 @@ pub mod runner;
 pub mod seccomp;
 #[cfg(target_os = "linux")]
 pub mod shim;
+pub mod stopped;
 pub mod supervisor;
