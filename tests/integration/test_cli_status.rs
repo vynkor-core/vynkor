@@ -56,14 +56,7 @@ fn status_needs_no_token_on_the_host_that_has_the_secret() {
             String::from_utf8_lossy(&out.stderr)
         );
         // the API comes up a moment after the process
-        // (and the pid file is empty for an instant while the kernel rewrites it)
-        let up = [
-            "kernel not running",
-            "vynkor is not running",
-            "cannot read TLS",
-        ]
-        .iter()
-        .all(|not_yet| !said.contains(not_yet));
+        let up = !said.contains("kernel not running") && !said.contains("cannot read TLS");
         if up || start.elapsed() > Duration::from_secs(10) {
             break said;
         }
