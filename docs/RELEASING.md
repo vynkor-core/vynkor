@@ -35,8 +35,8 @@ then always resolves without an API call (no rate limit for `install.sh`).
 asset**. Every public entry point resolves to that asset, never to a branch:
 
 - README / site: `curl -fsSL https://github.com/vynkor-core/vynkor/releases/latest/download/install.sh | bash`
-- `https://vynkor.dev/install.sh` → 302 to the same URL (vynkor-web worker +
-  `public/_redirects`)
+- `https://vynkor.win/install.sh` → redirect to the same URL (vynkor-cloud,
+  `[web] install_url`)
 
 Why: `curl | bash` must only execute tagged, reviewed code. Pointing it at
 `develop` would ship every push straight into users' shells.
@@ -79,8 +79,7 @@ installer fetches both, and the kernel release is what users hit.
 4. **Watch** `gh run watch -R vynkor-core/vynkor`. Jobs: `check-version` →
    `build` ×2 (static check + `--version` smoke test) → `publish`
    (checksums, attestations, `gh release create --generate-notes`).
-5. **Bump site copy**: `vynkor-web` `src/components/Header.tsx` badge and the
-   `--version` example in `GettingStarted.tsx` (hardcoded for now).
+5. **Site**: nothing to change, it names no kernel version.
 6. **Verify** on a clean machine or container (the weekly
    `installer-smoke.yml` workflow runs `scripts/installer-smoke.sh` the same
    way; trigger it right after a release with
@@ -125,7 +124,5 @@ installer fetches both, and the kernel release is what users hit.
 - Write release procedures for `vynkor-sdk` (crates.io) and
   `vynkor-sdk-python` (PyPI); publish `vynkor-manager` to crates.io.
 - Curated release notes: `--generate-notes` only lists PR titles.
-- Site version strings (`vynkor-web` Header badge, GettingStarted example)
-  are hardcoded — part of the release checklist until they are generated.
 
 Tracked in `ROADMAP.md` → "Distribution — REL-01" and "Ecosystem backlog".
