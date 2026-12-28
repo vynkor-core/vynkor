@@ -147,9 +147,10 @@ that name another plugin's action (prototype in
 - CI (`check-requires.py`): every action a plugin calls must belong to a
   plugin in its `requires` or `uses`, or be in the script's small allowlist
   (`agent`). New violations fail; the script prints the exact line to add.
-- Kernel, later: when a plugin calls an action whose provider is in neither
-  list, log one warning per (caller, provider) pair. Cheap runtime net for
-  dynamic calls the static scan cannot see.
+- Kernel: when a plugin calls an action whose provider is in neither list, it
+  logs one warning per (caller, provider) pair, and `vyn status` names the
+  pair. A plugin that picks its calls while it runs (`agent`, `automations`)
+  says `"calls_any": true` in `plugin.json` and is left alone.
 
 ### Acceptance
 

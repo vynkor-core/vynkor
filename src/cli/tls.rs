@@ -10,8 +10,9 @@ use crate::utils::tls::cert_sha256_fingerprint;
 
 #[derive(Subcommand)]
 pub enum TlsCmd {
-    /// Show whether TLS is on, which cert is served, and its SHA-256
-    /// fingerprint (same format as `openssl x509 -fingerprint -sha256`).
+    /// Show whether TLS is on, the certificate and its fingerprint.
+    ///
+    /// The fingerprint is SHA-256 (same format as `openssl x509 -fingerprint -sha256`).
     Status,
 }
 

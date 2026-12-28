@@ -30,8 +30,10 @@ use crate::utils::url::{is_loopback_url, resolve_advertise_url};
 
 #[derive(Subcommand)]
 pub enum DeviceCmd {
-    /// Issue a per-device credential and print the `vynkor://pair` link the
-    /// vynkor Android app scans (via QR) to configure itself and connect.
+    /// Print a pairing link that carries the credential itself.
+    ///
+    /// Works with the kernel stopped. The Vynkor Android app scans the
+    /// `vynkor://pair` link (as a QR code) to configure itself and connect.
     /// Requires `jwt_secret`. Pipe the printed link to `vyn-pair` to render
     /// it as a QR code (terminal or SVG) — this command only prints text.
     Connect {
@@ -64,8 +66,10 @@ pub enum DeviceCmd {
         #[arg(long)]
         preset: Option<Preset>,
     },
-    /// Mint a single-use pairing ticket on the running kernel (CD-01) and
-    /// print a `vynkor://pair` link carrying just `{v, ws, ticket, cert_pem?}`.
+    /// Print a single-use pairing link; it holds no secrets.
+    ///
+    /// The running kernel makes a ticket, and the `vynkor://pair` link carries
+    /// just `{v, ws, ticket, cert_pem?}`.
     /// The app trades the ticket for its own credential via
     /// `POST /devices/consume` — no secrets in the QR. Pipe to `vyn-pair`
     /// for a QR code.

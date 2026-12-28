@@ -131,6 +131,8 @@ impl PluginLoader {
                                     .cloned()
                                     .collect(),
                                 implements: manifest.implements.clone(),
+                                calls_any: read_raw_manifest(def)
+                                    .is_some_and(|m| m["calls_any"] == true),
                             },
                         );
                         let mut requirements = HashMap::new();

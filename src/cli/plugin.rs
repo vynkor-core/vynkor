@@ -2,50 +2,46 @@ use clap::Subcommand;
 
 #[derive(Subcommand)]
 pub enum PluginCmd {
+    /// List plugins from the store, or the installed ones.
     List {
         #[arg(long)]
         refresh: bool,
-        /// List what's installed from the local state store — works offline,
-        /// no registry fetch (R10-02).
+        /// Only what is installed here; works offline.
         #[arg(long)]
         installed: bool,
     },
+    /// Search the store.
     Search {
         query: String,
         #[arg(long)]
         refresh: bool,
     },
-    Start {
-        id: String,
-    },
-    Stop {
-        id: String,
-    },
-    Restart {
-        id: String,
-    },
+    /// Start a plugin.
+    Start { id: String },
+    /// Stop a plugin.
+    Stop { id: String },
+    /// Stop a plugin and start it again.
+    Restart { id: String },
+    /// Show what a plugin printed last.
     Logs {
         id: String,
         #[arg(long, default_value = "20")]
         lines: usize,
     },
+    /// Install a plugin (runs `vynm install`).
     Install {
         target: String,
         #[arg(long)]
         refresh: bool,
     },
-    Remove {
-        target: String,
-    },
-    /// Keep a plugin installed but stop auto-spawning it on boot — renames its
-    /// `plugins.d/<slug>.yaml` drop-in to `<slug>.yaml.disabled` (R10-04).
-    Disable {
-        id: String,
-    },
-    /// Undo `disable`: restore the `<slug>.yaml` drop-in (R10-04).
-    Enable {
-        id: String,
-    },
+    /// Remove a plugin (runs `vynm remove`).
+    Remove { target: String },
+    /// Keep a plugin installed, but do not start it with the kernel.
+    ///
+    /// Renames `plugins.d/<slug>.yaml` to `<slug>.yaml.disabled`.
+    Disable { id: String },
+    /// Undo `disable`.
+    Enable { id: String },
 }
 
 /// `port`/`tls`: derive the kernel API's base URL (scheme + host + port).
@@ -230,6 +226,21 @@ pub fn render_status_table(
         out.push_str(&format!(", {bad} unhealthy"));
     }
     out.push('\n');
+    for p in plugins {
+        let calls: Vec<&str> = p["undeclared_calls"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|v| v.as_str())
+            .collect();
+        if !calls.is_empty() {
+            out.push_str(&format!(
+                "note: {} calls {} without naming it in `requires` or `uses` of its plugin.json\n",
+                p["plugin_id"].as_str().unwrap_or("?"),
+                calls.join(", ")
+            ));
+        }
+    }
     out
 }
 
@@ -553,5 +564,20 @@ mod tests {
         let line = t.lines().nth(1).unwrap();
         assert!(line.contains("failed"), "{t}");
         assert!(line.ends_with("! exited with code 3"), "{t}");
+    }
+
+    #[test]
+    fn status_names_undeclared_calls() {
+        let plugins = [
+            serde_json::json!({"plugin_id": "notes", "state": "registered",
+                "undeclared_calls": ["network", "tts"]}),
+            serde_json::json!({"plugin_id": "ai", "state": "registered"}),
+        ];
+        let out = render_status_table(&plugins, 0, &Default::default());
+        assert!(
+            out.contains("note: notes calls network, tts without"),
+            "{out}"
+        );
+        assert_eq!(out.matches("note:").count(), 1, "{out}");
     }
 }

@@ -1,5 +1,5 @@
 use anyhow::Result;
-use clap::Parser;
+use clap::FromArgMatches;
 use std::fs;
 use std::process::Command;
 use tracing::{info, warn};
@@ -13,7 +13,8 @@ use vynkor::utils::config::{load_config, BridgeConfig, Config, Role};
 fn main() -> Result<()> {
     // before any cli path builds a tls client (reqwest, bridge)
     utils::tls::install_crypto_provider();
-    let cli = Cli::parse();
+    let cli =
+        Cli::from_arg_matches(&vynkor::cli::command().get_matches()).unwrap_or_else(|e| e.exit());
 
     // sandbox shim: must stay single-threaded — unshare(CLONE_NEWUSER) fails
     // with EINVAL in a multithreaded process, and the tokio runtime below
