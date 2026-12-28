@@ -199,6 +199,13 @@ setup_config() {
     touch "${CONFIG_FILE}"
     chmod 600 "${CONFIG_FILE}"
 
+    # the desktop app writes this file as JSON, with every key it needs;
+    # YAML lines after it would make the whole file unreadable
+    if [[ "$(tr -d '[:space:]' <"${CONFIG_FILE}" | head -c 1)" == "{" ]]; then
+        step "config: ${CONFIG_FILE} is JSON — left untouched"
+        return 0
+    fi
+
     # only top-level keys count; the vynm template mentions them in comments
     local added=0
     if ! grep -qE '^port:' "${CONFIG_FILE}"; then
