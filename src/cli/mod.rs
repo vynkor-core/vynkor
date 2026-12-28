@@ -76,15 +76,46 @@ fn resolve_config_path(
 }
 
 #[derive(Parser)]
-#[command(name = "vyn", about = "vynkor kernel control", version = env!("CARGO_PKG_VERSION"))]
+#[command(name = "vyn", about = "vyn: runs the Vynkor kernel and its plugins", version = env!("CARGO_PKG_VERSION"))]
 pub struct Cli {
     #[command(subcommand)]
     pub command: Commands,
 }
 
+/// The commands of `vyn --help` by what a person wants to do.
+const HELP_GROUPS: &[(&str, &[&str])] = &[
+    (
+        "Kernel",
+        &["start", "stop", "restart", "status", "logs", "doctor"],
+    ),
+    ("Plugins (install them with `vynm`)", &["plugin", "call"]),
+    ("Devices", &["device", "devices"]),
+    ("Advanced", &["token", "tls", "completions"]),
+];
+
+/// The `vyn` command with its help in groups; clap itself knows only one flat
+/// list of subcommands.
+pub fn command() -> clap::Command {
+    let cmd = <Cli as clap::CommandFactory>::command();
+    let mut help = String::from("{about}\n\nUsage: vyn <command> [options]\n");
+    for (title, names) in HELP_GROUPS {
+        help.push_str(&format!("\n{title}:\n"));
+        for name in *names {
+            let about = cmd
+                .find_subcommand(name)
+                .and_then(|c| c.get_about())
+                .map(ToString::to_string)
+                .unwrap_or_default();
+            help.push_str(&format!("  {name:<12} {about}\n"));
+        }
+    }
+    help.push_str("\nMore about a command: vyn <command> --help\n");
+    cmd.help_template(help)
+}
+
 #[derive(Subcommand)]
 pub enum Commands {
-    /// Manage plugins (list/start/stop/logs; marketplace via vynm).
+    /// List, start and stop plugins, read their logs.
     Plugin {
         #[command(subcommand)]
         cmd: PluginCmd,
@@ -96,8 +127,10 @@ pub enum Commands {
         #[arg(long)]
         token: Option<String>,
     },
-    /// List devices ever seen by the kernel (D-04) — identity, os, state,
-    /// last seen, capabilities.
+    /// List known devices.
+    ///
+    /// Every device the kernel has ever seen: identity, os, state, last seen,
+    /// capabilities.
     Devices {
         #[arg(short, long, default_value_t = default_config_path())]
         config: String,
@@ -106,9 +139,10 @@ pub enum Commands {
         #[arg(long)]
         token: Option<String>,
     },
-    /// Mint JWTs offline (D-07) — per-device tokens for remote device agents —
-    /// and print per-plugin frame-MAC secrets for externally launched plugins.
-    /// Reads jwt_secret from the config file; the kernel need not be running.
+    /// Make access tokens and plugin secrets.
+    ///
+    /// Tokens (JWT) for remote device agents, and frame-MAC secrets for plugins
+    /// you start yourself. Reads jwt_secret from the config file; the kernel need not be running.
     Token {
         #[command(subcommand)]
         cmd: TokenCmd,
@@ -116,9 +150,10 @@ pub enum Commands {
         #[arg(short, long, default_value_t = default_config_path())]
         config: String,
     },
-    /// Pair a remote device agent by QR code (D-14 companion) — render a
-    /// `vynkor://pair` QR/link with the host URL, device id, JWT, frame-MAC
-    /// secret, and served TLS cert so the Android app can scan-and-connect.
+    /// Connect a phone or another device.
+    ///
+    /// Prints a `vynkor://pair` link. Pipe it to `vyn-pair` for a QR code that
+    /// the Vynkor Android app scans.
     Device {
         #[command(subcommand)]
         cmd: DeviceCmd,
@@ -126,8 +161,9 @@ pub enum Commands {
         #[arg(short, long, default_value_t = default_config_path())]
         config: String,
     },
-    /// Inspect the gateway's TLS material (CD-08) — served cert and its
-    /// SHA-256 fingerprint for checking a phone's pin.
+    /// Show the certificate and its fingerprint.
+    ///
+    /// Compare the SHA-256 fingerprint with the one the phone shows.
     Tls {
         #[command(subcommand)]
         cmd: TlsCmd,
@@ -135,7 +171,9 @@ pub enum Commands {
         #[arg(short, long, default_value_t = default_config_path())]
         config: String,
     },
-    /// Start the kernel daemon (background by default, --foreground to stay attached).
+    /// Start the kernel in the background.
+    ///
+    /// Use --foreground to stay attached to it.
     Start {
         #[arg(short, long)]
         foreground: bool,
@@ -149,33 +187,33 @@ pub enum Commands {
         #[arg(short, long)]
         debug: bool,
 
-        /// Kernel role: host (default) or client (mirrors plugins to a host kernel, D-06).
+        /// Kernel role: host (default) or client (mirrors plugins to a host kernel).
         #[arg(long, value_parser = ["client", "host"])]
         role: Option<String>,
 
-        /// Host kernel base URL for the client bridge; http/https base gets /ws appended (D-06).
+        /// Host kernel base URL for the client bridge; http/https base gets /ws appended.
         #[arg(long)]
         bridge_url: Option<String>,
 
-        /// JWT for the host kernel's WS gateway (D-06).
+        /// JWT for the host kernel's WS gateway.
         #[arg(long)]
         bridge_token: Option<String>,
 
-        /// Host kernel's jwt_secret, needed to derive the bridge frame MAC key (D-06).
+        /// Host kernel's jwt_secret, needed to derive the bridge frame MAC key.
         #[arg(long)]
         bridge_secret: Option<String>,
 
-        /// Local plugin id to mirror to the host; repeatable (D-06).
+        /// Local plugin id to mirror to the host; repeatable.
         #[arg(long)]
         bridge_mirror: Vec<String>,
     },
 
-    /// Stop the running kernel daemon.
+    /// Stop the kernel.
     Stop {
         #[arg(short, long, default_value_t = default_config_path())]
         config: String,
     },
-    /// Stop and start the kernel daemon.
+    /// Stop the kernel and start it again.
     Restart {
         #[arg(short, long, default_value_t = default_config_path())]
         config: String,
@@ -183,7 +221,7 @@ pub enum Commands {
         #[arg(short, long)]
         debug: bool,
     },
-    /// Show kernel status — pid, and when running every plugin's state.
+    /// Show whether it runs and how its plugins are.
     Status {
         #[arg(short, long, default_value_t = default_config_path())]
         config: String,
@@ -196,16 +234,18 @@ pub enum Commands {
         #[arg(long)]
         token: Option<String>,
     },
-    /// Preflight check: config, plugin binaries and manifests, colliding
-    /// actions, sandbox support. Works with the kernel stopped; exits 1 on
-    /// any problem.
+    /// Find what is wrong and how to fix it.
+    ///
+    /// Checks the config, plugin binaries and manifests, colliding actions and
+    /// sandbox support. Works with the kernel stopped; exits 1 on any problem.
     Doctor {
         #[arg(short, long, default_value_t = default_config_path())]
         config: String,
     },
-    /// Call a plugin action through the running kernel and print its result
-    /// (`data_json`). Params: inline JSON, `@file`, or `-` for stdin.
-    /// Exits 1 when the action fails.
+    /// Run one plugin action and print the result.
+    ///
+    /// Example: vyn call note_list '{"limit":5}'. Params are inline JSON,
+    /// `@file`, or `-` for stdin. Exits 1 when the action fails.
     Call {
         /// Action name, e.g. `notes_list`.
         action: String,
@@ -225,7 +265,7 @@ pub enum Commands {
         #[arg(short, long, default_value_t = default_config_path())]
         config: String,
     },
-    /// Print the last N lines of the kernel log file.
+    /// Show the last lines of the kernel's log.
     Logs {
         #[arg(short, long, default_value = "20")]
         lines: usize,
@@ -233,7 +273,7 @@ pub enum Commands {
         #[arg(short, long, default_value_t = default_config_path())]
         config: String,
     },
-    /// Generate shell completion scripts for the given shell.
+    /// Print completions for your shell.
     Completions { shell: Shell },
     #[command(name = "__complete-slugs", hide = true)]
     CompleteSlugs,
@@ -375,5 +415,37 @@ mod token_tests {
     #[test]
     fn no_secret_no_token() {
         assert_eq!(api_token(None, None, &Config::default()).unwrap(), None);
+    }
+}
+
+#[cfg(test)]
+mod help_tests {
+    use super::{command, HELP_GROUPS};
+
+    #[test]
+    fn help_has_every_command_once_and_fits_a_terminal() {
+        let mut cmd = command();
+        let mut shown: Vec<&str> = HELP_GROUPS.iter().flat_map(|g| g.1).copied().collect();
+        let mut real: Vec<String> = cmd
+            .get_subcommands()
+            .filter(|c| !c.is_hide_set())
+            .map(|c| c.get_name().to_string())
+            .collect();
+        shown.sort();
+        real.sort();
+        assert_eq!(shown, real);
+
+        let help = cmd.render_help().to_string();
+        for line in help.lines() {
+            assert!(line.chars().count() <= 80, "too long: {line}");
+            assert!(!line.contains('{'), "unfilled: {line}");
+        }
+        for name in shown {
+            let row = help.lines().find(|l| l.trim_start().starts_with(name));
+            assert!(
+                row.is_some_and(|r| r.trim().len() > name.len() + 5),
+                "{name}"
+            );
+        }
     }
 }

@@ -105,6 +105,9 @@ pub struct DeclaredDeps {
     pub deps: std::collections::HashSet<String>,
     /// Interfaces the plugin implements (`tts@1`).
     pub implements: Vec<String>,
+    /// `calls_any`: it picks what to call while it runs (the agent, the
+    /// person's own automations), so no list could name its providers.
+    pub calls_any: bool,
 }
 
 pub struct PluginRegistry {
@@ -564,7 +567,8 @@ impl PluginRegistry {
             let Some(c) = self.declared_deps.get(caller) else {
                 return false;
             };
-            c.deps.contains(provider)
+            c.calls_any
+                || c.deps.contains(provider)
                 || self
                     .declared_deps
                     .get(provider)
@@ -575,6 +579,18 @@ impl PluginRegistry {
                 .undeclared_warned
                 .insert((caller.to_string(), provider.to_string()), ())
                 .is_none()
+    }
+
+    /// Providers `caller` has called without declaring them, in order.
+    pub fn undeclared_calls(&self, caller: &str) -> Vec<String> {
+        let mut out: Vec<String> = self
+            .undeclared_warned
+            .iter()
+            .filter(|e| e.key().0 == caller)
+            .map(|e| e.key().1.clone())
+            .collect();
+        out.sort();
+        out
     }
 
     pub fn clear_action_requirements(&self, plugin_id: &str) {
@@ -1218,7 +1234,7 @@ mod tests {
             "notify".into(),
             DeclaredDeps {
                 deps: ["database".to_string(), "tts@1".to_string()].into(),
-                implements: vec![],
+                ..Default::default()
             },
         );
         r.set_declared_deps(
@@ -1226,6 +1242,14 @@ mod tests {
             DeclaredDeps {
                 deps: Default::default(),
                 implements: vec!["tts@1".into()],
+                ..Default::default()
+            },
+        );
+        r.set_declared_deps(
+            "agent".into(),
+            DeclaredDeps {
+                calls_any: true,
+                ..Default::default()
             },
         );
         assert!(!r.first_undeclared_call("notify", "database"));
@@ -1241,5 +1265,12 @@ mod tests {
             "once per pair"
         );
         assert!(r.first_undeclared_call("speech", "network"));
+        assert!(
+            !r.first_undeclared_call("agent", "network"),
+            "it says that it calls anything"
+        );
+        assert!(r.first_undeclared_call("notify", "calendar"));
+        assert_eq!(r.undeclared_calls("notify"), ["calendar", "network"]);
+        assert!(r.undeclared_calls("agent").is_empty());
     }
 }

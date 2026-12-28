@@ -124,6 +124,9 @@ pub struct PluginInfo {
     /// why it is `failed`, or crashed before the `starting` one
     #[serde(skip_serializing_if = "Option::is_none")]
     pub failure: Option<PluginFailure>,
+    /// plugins it called without naming them in `requires` or `uses`
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub undeclared_calls: Vec<String>,
 }
 
 /// State of a plugin that is declared but not registered:
@@ -166,6 +169,7 @@ pub async fn list_plugins(State(state): State<Arc<AppState>>) -> Json<Vec<Plugin
                 device_id: e.device_id.clone(),
                 last_seen,
                 failure: None,
+                undeclared_calls: state.manager.registry().undeclared_calls(&e.plugin_id),
             }
         })
         .collect::<Vec<_>>();
@@ -184,6 +188,7 @@ pub async fn list_plugins(State(state): State<Arc<AppState>>) -> Json<Vec<Plugin
             device_id: "local".to_string(),
             last_seen: 0,
             failure,
+            undeclared_calls: vec![],
         });
     }
     Json(plugins)
@@ -211,6 +216,7 @@ pub async fn get_plugin(
                 device_id: e.device_id.clone(),
                 last_seen,
                 failure: None,
+                undeclared_calls: state.manager.registry().undeclared_calls(&e.plugin_id),
             })
         })
         .ok_or(StatusCode::NOT_FOUND)

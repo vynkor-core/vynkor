@@ -4,8 +4,10 @@ use crate::utils::config::load_config;
 
 #[derive(Subcommand)]
 pub enum TokenCmd {
-    /// Mint a per-device JWT (D-07): sub=device_id, restricted claims,
-    /// aud + jti nonce + short exp. Requires jwt_secret in the config file.
+    /// Make an access token for one device.
+    ///
+    /// A JWT with sub = device id, restricted claims and a short life.
+    /// Requires jwt_secret in the config file.
     Mint {
         /// Device id the token is bound to (the sub claim).
         #[arg(long)]
@@ -24,8 +26,10 @@ pub enum TokenCmd {
         #[arg(long)]
         aud: Option<String>,
     },
-    /// Print the per-plugin frame-MAC secret for a plugin the kernel does not
-    /// spawn itself (dev runs, external harnesses). Set it as VYN_JWT_SECRET.
+    /// Print the secret of a plugin you start yourself.
+    ///
+    /// The frame-MAC secret for a plugin the kernel does not spawn (dev runs,
+    /// external harnesses). Set it as VYN_JWT_SECRET.
     /// Supervised plugins get it injected automatically.
     PluginSecret {
         /// The plugin_id the process registers as.
