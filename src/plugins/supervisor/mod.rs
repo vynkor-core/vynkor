@@ -5,7 +5,7 @@ use crate::utils::errors::VynkorError;
 use dashmap::DashMap;
 use std::collections::VecDeque;
 use std::path::PathBuf;
-use std::sync::atomic::AtomicU64;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::sync::{mpsc, watch, Mutex};
@@ -153,6 +153,9 @@ pub struct PluginSupervisor {
     /// stopped, started by hand or ends well. A plugin restarted after a crash
     /// keeps it until then: `is_running` tells the two apart.
     pub(crate) failures: Arc<DashMap<String, PluginFailure>>,
+    /// Set once by [`graceful_shutdown`](Self::graceful_shutdown): from then on
+    /// nothing is spawned or restarted.
+    pub(crate) shutting_down: AtomicBool,
     /// Base delay (ms) for exponential restart backoff: `base * 2^restart_count`.
     pub(crate) backoff_base_ms: u64,
     /// Ceiling (ms) for exponential restart backoff.
@@ -218,6 +221,7 @@ impl PluginSupervisor {
             next_epoch: AtomicU64::new(0),
             stopped_epochs: Arc::new(DashMap::new()),
             failures: Arc::new(DashMap::new()),
+            shutting_down: AtomicBool::new(false),
         }
     }
 
@@ -342,44 +346,45 @@ impl PluginSupervisor {
             .or_else(|| self.stopped_counts.get(plugin_id).map(|c| *c))
     }
 
-    /// Send SIGTERM to all managed plugins, then SIGKILL each plugin on its own
-    /// deadline — `grace_seconds` from its `PluginConfig`, falling back to
-    /// `default_grace_seconds` when that field is 0. A plugin with a long grace
-    /// period no longer delays SIGKILL for every other plugin (BUG-005).
+    /// Send SIGTERM to all managed plugins and return as soon as they are gone.
+    /// Each one that stays is SIGKILLed on its own deadline: `grace_seconds`
+    /// from its `PluginConfig`, falling back to `default_grace_seconds` when
+    /// that field is 0 (BUG-005). Terminal: the supervisor starts nothing more.
     pub async fn graceful_shutdown(&self, default_grace_seconds: u32) {
-        if self.entries.is_empty() {
-            return;
-        }
+        // before the entries are read: a spawn in flight either is in the list
+        // below or sees the flag after registering and kills its own child
+        self.shutting_down.store(true, Ordering::SeqCst);
 
+        let mut waits = tokio::task::JoinSet::new();
         for entry in self.entries.iter() {
-            let pid = nix::unistd::Pid::from_raw(entry.value().signal_target());
-            let _ = nix::sys::signal::kill(pid, nix::sys::signal::Signal::SIGTERM);
+            use nix::sys::signal::Signal;
+            let entry = entry.value();
+            entry.signal(Signal::SIGTERM);
+            let grace = match entry.config.grace_seconds {
+                0 => default_grace_seconds,
+                own => own,
+            };
+            let pid = nix::unistd::Pid::from_raw(entry.signal_target());
+            let mut exited = entry.exited.clone();
+            waits.spawn(async move {
+                let grace = Duration::from_secs(grace as u64);
+                if tokio::time::timeout(grace, exited.wait_for(|gone| *gone))
+                    .await
+                    .is_err()
+                {
+                    let _ = nix::sys::signal::kill(pid, Signal::SIGKILL);
+                    // bounded: a process stuck in the OS must not hold the exit
+                    let _ =
+                        tokio::time::timeout(Duration::from_secs(2), exited.wait_for(|gone| *gone))
+                            .await;
+                }
+            });
         }
+        while waits.join_next().await.is_some() {}
+    }
 
-        let handles: Vec<_> = self
-            .entries
-            .iter()
-            .map(|entry| {
-                let target = entry.value().signal_target();
-                let grace = entry.value().config.grace_seconds;
-                let grace = if grace > 0 {
-                    grace
-                } else {
-                    default_grace_seconds
-                };
-                tokio::spawn(async move {
-                    tokio::time::sleep(Duration::from_secs(grace as u64)).await;
-                    let _ = nix::sys::signal::kill(
-                        nix::unistd::Pid::from_raw(target),
-                        nix::sys::signal::Signal::SIGKILL,
-                    );
-                })
-            })
-            .collect();
-
-        for handle in handles {
-            let _ = handle.await;
-        }
+    pub(crate) fn is_shutting_down(&self) -> bool {
+        self.shutting_down.load(Ordering::SeqCst)
     }
 
     fn backoff_delay(&self, restart_count: u32) -> Duration {

@@ -16,6 +16,10 @@ impl PluginSupervisor {
     pub async fn monitor_loop(self: &Arc<Self>) {
         let mut rx = self.event_rx.lock().await;
         while let Some(event) = rx.recv().await {
+            // the kernel is stopping its plugins: their exits are expected
+            if self.is_shutting_down() {
+                continue;
+            }
             // A manual restart (POST /restart) forces respawn regardless of policy.
             let forced = self.forced_restarts.remove(&event.plugin_id).is_some();
 

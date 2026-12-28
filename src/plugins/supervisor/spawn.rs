@@ -40,6 +40,23 @@ pub(crate) fn merged_env(
     out
 }
 
+/// The `plugin.json` next to the binary; `null` when absent or unreadable.
+fn manifest_beside(binary: &std::path::Path) -> serde_json::Value {
+    binary
+        .parent()
+        .and_then(|d| std::fs::read(d.join("plugin.json")).ok())
+        .and_then(|b| serde_json::from_slice(&b).ok())
+        .unwrap_or_default()
+}
+
+/// The address space the plugin says it needs, for an entry that sets no
+/// `max_vmem_mb`: a plugin that starts LibreOffice or a browser cannot work
+/// under the default, and whoever installs it cannot know that. Like the
+/// manifest's `sandbox`, it comes from a plugin the operator chose to run.
+fn manifest_vmem_mb(binary: &std::path::Path) -> Option<u64> {
+    manifest_beside(binary).get("max_vmem_mb")?.as_u64()
+}
+
 /// lifetime of a minted plugin token: the plugin presents it again on every
 /// reconnect, and a restart mints a fresh one
 const PLUGIN_TOKEN_TTL_SECS: u64 = 365 * 24 * 3600;
@@ -57,11 +74,7 @@ pub(crate) fn minted_plugin_token(
     plugin_id: &str,
     binary: &std::path::Path,
 ) -> Option<String> {
-    let manifest: serde_json::Value = binary
-        .parent()
-        .and_then(|d| std::fs::read(d.join("plugin.json")).ok())
-        .and_then(|b| serde_json::from_slice(&b).ok())
-        .unwrap_or_default();
+    let manifest = manifest_beside(binary);
     let strings = |key: &str| -> Vec<String> {
         manifest
             .get(key)
@@ -96,6 +109,12 @@ impl PluginSupervisor {
         restart_count: u32,
         replace_epoch: Option<u64>,
     ) -> Result<PluginProcess, VynkorError> {
+        if self.is_shutting_down() {
+            return Err(VynkorError::Internal(format!(
+                "not starting '{}': the kernel is shutting down",
+                config.plugin_id
+            )));
+        }
         // B3: a manual start must never clobber a live entry. A supervised
         // restart carries a token (Some) — it replaces its own dead entry;
         // a route-level start has none and refuses while one is registered.
@@ -214,6 +233,7 @@ impl PluginSupervisor {
             .unwrap_or(crate::plugins::runner::DEFAULT_MAX_PROCS);
         let max_vmem_mb = config
             .max_vmem_mb
+            .or_else(|| manifest_vmem_mb(&config.binary_path))
             .unwrap_or(crate::plugins::runner::DEFAULT_MAX_VMEM_MB);
         // DEBUG kill-switches (sherpa supervised-stall bisection): set on the
         // KERNEL process env, not per plugin.
@@ -414,6 +434,13 @@ impl PluginSupervisor {
                 exited: exited_rx,
             },
         );
+
+        // graceful_shutdown may have read the entries before this one came
+        if self.is_shutting_down() {
+            if let Some(entry) = self.entries.get(&plugin_id) {
+                entry.signal(nix::sys::signal::Signal::SIGKILL);
+            }
+        }
 
         let tx = self.event_tx.clone();
         let id = plugin_id.clone();

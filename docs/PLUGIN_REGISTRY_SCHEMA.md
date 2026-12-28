@@ -184,6 +184,7 @@ dependencies); when absent the plugin is spawned with no manifest-derived checks
 | `config_schema` | object | No | JSON Schema (draft-07 subset) describing the plugin's configuration; properties keyed by env-var name. The kernel does **not** validate it (dumb core). |
 | `files` | string[] | No | Explicit list of archive files extracted into the plugin dir (root-relative names as stored in the archive). Doubles as the installer **extraction allowlist** — when present and non-empty, only these entries are extracted, and an allowlisted name missing from the archive aborts the install. Empty/absent = legacy extract-everything. |
 | `requires` | string[] | No | Plugin IDs that must be declared in config and are loaded first. Missing deps or dependency cycles refuse the plugin. |
+| `max_vmem_mb` | integer | No | Address space (MiB) the plugin needs, `0` = no limit. Used when the operator's entry has no `max_vmem_mb`; the kernel's default is 2048. For plugins that start large programs (LibreOffice, a browser). Kernel 0.1.18. |
 
 Delivery data (`archive_url`, `sha256`, `signature`) lives in the **registry**, never in the
 manifest — the manifest describes what the plugin *is*, the registry describes how to *get* it.

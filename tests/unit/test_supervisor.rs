@@ -775,3 +775,128 @@ async fn thread_storm_in_one_plugin_does_not_consume_another_budget() {
         "empty plugin pids scopes must be cleaned up on exit"
     );
 }
+
+// ── kernel exit: nothing comes back, nobody waits for the dead ──────────────
+
+/// A plugin directory with an executable script, as `vynm install` leaves it.
+#[cfg(target_os = "linux")]
+fn script_plugin(dir: &std::path::Path, body: &str, manifest: Option<&str>) -> PathBuf {
+    use std::os::unix::fs::PermissionsExt;
+    let bin = dir.join("plugin");
+    std::fs::write(&bin, format!("#!/bin/bash\n{body}\n")).unwrap();
+    std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+    if let Some(m) = manifest {
+        std::fs::write(dir.join("plugin.json"), m).unwrap();
+    }
+    bin
+}
+
+#[tokio::test]
+async fn graceful_shutdown_returns_once_the_plugins_are_gone() {
+    let sup = Arc::new(PluginSupervisor::new("/tmp/vynkor_quick_exit.sock"));
+    for id in ["quick_a", "quick_b"] {
+        let mut cfg = sleep_config(id);
+        cfg.grace_seconds = 8;
+        sup.spawn_plugin(cfg).await.unwrap();
+    }
+    let started = std::time::Instant::now();
+    sup.graceful_shutdown(8).await;
+    assert!(
+        started.elapsed() < Duration::from_secs(3),
+        "both died on SIGTERM, yet the exit took {:?}",
+        started.elapsed()
+    );
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn nothing_is_restarted_while_the_kernel_exits() {
+    let dir = tempfile::tempdir().unwrap();
+    let starts = dir.path().join("starts");
+    let bin = script_plugin(
+        dir.path(),
+        &format!("echo x >> {}\nexec sleep 60", starts.display()),
+        None,
+    );
+    let sup = Arc::new(PluginSupervisor::with_events(
+        "/tmp/vynkor_no_respawn.sock",
+        10,
+        None,
+        None,
+        10,
+        20,
+    ));
+    let monitor = Arc::clone(&sup);
+    tokio::spawn(async move { monitor.monitor_loop().await });
+    let cfg = || PluginConfig {
+        plugin_id: "phoenix".to_string(),
+        binary_path: bin.clone(),
+        restart_policy: RestartPolicy::Always,
+        max_restarts: 5,
+        grace_seconds: 2,
+        ..Default::default()
+    };
+    sup.spawn_plugin(cfg()).await.unwrap();
+    let count = || std::fs::read_to_string(&starts).map_or(0, |s| s.lines().count());
+    while count() == 0 {
+        sleep(Duration::from_millis(20)).await;
+    }
+
+    sup.graceful_shutdown(2).await;
+    sleep(Duration::from_millis(500)).await;
+    assert_eq!(count(), 1, "the plugin was started again during the exit");
+    assert!(
+        sup.spawn_plugin(cfg()).await.is_err(),
+        "a kernel on its way out starts nothing"
+    );
+}
+
+/// `ulimit -v` (KiB or "unlimited") as the plugin itself sees it.
+#[cfg(target_os = "linux")]
+async fn memory_limit_seen(manifest: Option<&str>, configured: Option<u64>) -> String {
+    let dir = tempfile::tempdir().unwrap();
+    let out = dir.path().join("limit");
+    let bin = script_plugin(
+        dir.path(),
+        &format!("ulimit -v > {0}.new; mv {0}.new {0}", out.display()),
+        manifest,
+    );
+    let sup = PluginSupervisor::new("/tmp/vynkor_vmem_hint.sock");
+    sup.spawn_plugin(PluginConfig {
+        plugin_id: "vmem_hint".to_string(),
+        binary_path: bin,
+        restart_policy: RestartPolicy::Never,
+        max_vmem_mb: configured,
+        ..Default::default()
+    })
+    .await
+    .unwrap();
+    for _ in 0..100 {
+        if let Ok(s) = std::fs::read_to_string(&out) {
+            return s.trim().to_string();
+        }
+        sleep(Duration::from_millis(50)).await;
+    }
+    panic!("the plugin wrote no limit");
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn the_manifest_sets_the_memory_limit_and_the_config_wins() {
+    let kib = |mb: u64| (mb * 1024).to_string();
+    let hint = Some(r#"{"max_vmem_mb": 3000}"#);
+    assert_eq!(memory_limit_seen(None, None).await, kib(2048));
+    assert_eq!(memory_limit_seen(hint, None).await, kib(3000));
+    assert_eq!(memory_limit_seen(hint, Some(1500)).await, kib(1500));
+    // not a number: the default stays
+    let bad = Some(r#"{"max_vmem_mb": "lots"}"#);
+    assert_eq!(memory_limit_seen(bad, None).await, kib(2048));
+    // 0 = no limit of ours: whatever this test itself runs under
+    let own = std::process::Command::new("bash")
+        .args(["-c", "ulimit -v"])
+        .output()
+        .unwrap();
+    let own = String::from_utf8(own.stdout).unwrap();
+    let none = Some(r#"{"max_vmem_mb": 0}"#);
+    assert_eq!(memory_limit_seen(none, None).await, own.trim());
+}
