@@ -44,7 +44,8 @@ whenever `PROTOCOL_VERSION` (vynkor-wire), `MIN_SUPPORTED_PROTOCOL_VERSION`
 | `vyn` 0.1.15 (tag `v0.1.15`) | 0.0.8 | 1.10 | 1.5 – 1.10, newer 1.x minors, empty |
 | `vyn` 0.1.16 (tag `v0.1.16`) | 0.0.8 | 1.10 | 1.5 – 1.10, newer 1.x minors, empty |
 | `vyn` 0.1.17 (tag `v0.1.17`) | 0.0.8 | 1.10 | 1.5 – 1.10, newer 1.x minors, empty |
-| `vyn` 0.1.18 (tag `v0.1.18`), `develop` | 0.0.8 | 1.10 | 1.5 – 1.10, newer 1.x minors, empty |
+| `vyn` 0.1.18 (tag `v0.1.18`) | 0.0.8 | 1.10 | 1.5 – 1.10, newer 1.x minors, empty |
+| `vyn` 0.1.19 (tag `v0.1.19`), `develop` | 0.0.8 | 1.10 | 1.5 – 1.10, newer 1.x minors, empty |
 
 vynkor-wire 0.0.5 (published 2026-12-01) carries protocol 1.8 —
 permissions 20–24 (wifi, bluetooth, input, camera, hotkey) — and moves the
