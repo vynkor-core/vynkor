@@ -2,7 +2,7 @@ use crate::ipc::connection::Outbound;
 use crate::proto::vynkor::{PermissionType, PluginManifest};
 use crate::utils::errors::VynkorError;
 use dashmap::DashMap;
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use tokio::sync::mpsc;
@@ -548,6 +548,20 @@ impl PluginRegistry {
         self.action_requirements
             .get(plugin_id)
             .and_then(|m| m.get(action).copied())
+    }
+
+    /// Every gated action of `plugin_id`: action -> `PERMISSION_*` its caller
+    /// must hold. For plugins that act on someone's behalf and have to ask
+    /// first (`list_plugins`).
+    pub fn action_permissions(&self, plugin_id: &str) -> BTreeMap<String, &'static str> {
+        self.action_requirements
+            .get(plugin_id)
+            .map(|m| {
+                m.iter()
+                    .map(|(action, perm)| (action.clone(), perm.as_str_name()))
+                    .collect()
+            })
+            .unwrap_or_default()
     }
 
     /// FND-02: record what `plugin_id` declares in its manifest.

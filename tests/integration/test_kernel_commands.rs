@@ -2310,6 +2310,14 @@ async fn list_plugins_reports_dormant() {
     let sock = "/tmp/vynkor_integ_cmd_ldorm.sock";
     let (shutdown_tx, registry, _bus) = start_kernel(sock, 19810).await;
     registry.register_dormant(dormant_weather());
+    registry.set_action_requirements(
+        "lazy-weather".into(),
+        [(
+            "weather.get".to_string(),
+            vynkor::proto::vynkor::PermissionType::PermissionNetwork,
+        )]
+        .into(),
+    );
 
     let mut client = VynkorClient::connect(sock).await.unwrap();
     client
@@ -2334,6 +2342,17 @@ async fn list_plugins_reports_dormant() {
         .unwrap_or_else(|| panic!("dormant plugin missing from {list}"));
     assert_eq!(dormant["state"], "dormant");
     assert_eq!(dormant["actions"], serde_json::json!(["weather.get"]));
+    assert_eq!(
+        dormant["action_permissions"],
+        serde_json::json!({"weather.get": "PERMISSION_NETWORK"})
+    );
+    let live = list
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|p| p["plugin_id"] == "cmd-ldorm-client")
+        .unwrap();
+    assert_eq!(live["action_permissions"], serde_json::json!({}));
 
     let _ = shutdown_tx.send(());
 }

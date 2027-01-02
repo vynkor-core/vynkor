@@ -42,6 +42,8 @@ pub struct PluginConfig {
     /// isolation still applies). The loader only sets it for plugins that
     /// declare `PERMISSION_NETWORK`.
     pub sandbox_network: bool,
+    /// Permissions for the minted token besides those of plugin.json.
+    pub extra_permissions: Vec<String>,
     /// Seconds to wait after SIGTERM before SIGKILL. 0 means use default (5s).
     pub grace_seconds: u32,
     /// Process cap: `pids.max` of the plugin's cgroup. None =

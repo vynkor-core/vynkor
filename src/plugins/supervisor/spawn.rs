@@ -1,5 +1,6 @@
 use super::*;
 
+use crate::auth::permissions::normalize_permission;
 use crate::plugins::metrics::drain_to_log;
 use std::process::Stdio;
 use std::sync::atomic::Ordering;
@@ -64,7 +65,7 @@ const PLUGIN_TOKEN_TTL_SECS: u64 = 365 * 24 * 3600;
 /// The registration token for a plugin the kernel spawns itself, when its
 /// config carries none: `sub` = plugin id, the permissions and ipc_targets
 /// its `plugin.json` (next to the binary) declares. The operator chose to run
-/// this binary; T-04 still clamps the permissions to a non-empty
+/// this binary, and may add `extra_permissions` in its config; T-04 still clamps the permissions to a non-empty
 /// `permissions:` list in its config. Before this, every plugin installed
 /// by `vynm` or the app store failed registration ("missing JWT token")
 /// until someone minted a token by hand.
@@ -73,6 +74,7 @@ pub(crate) fn minted_plugin_token(
     audience: &str,
     plugin_id: &str,
     binary: &std::path::Path,
+    extra_permissions: &[String],
 ) -> Option<String> {
     let manifest = manifest_beside(binary);
     let strings = |key: &str| -> Vec<String> {
@@ -86,10 +88,19 @@ pub(crate) fn minted_plugin_token(
             })
             .unwrap_or_default()
     };
+    let mut permissions = strings("permissions");
+    for p in extra_permissions {
+        if !permissions
+            .iter()
+            .any(|have| normalize_permission(have) == normalize_permission(p))
+        {
+            permissions.push(p.clone());
+        }
+    }
     match crate::auth::jwt::mint_device_token(
         master,
         plugin_id,
-        strings("permissions"),
+        permissions,
         strings("ipc_targets"),
         PLUGIN_TOKEN_TTL_SECS,
         audience,
@@ -219,6 +230,7 @@ impl PluginSupervisor {
                 &self.token_audience,
                 &config.plugin_id,
                 &config.binary_path,
+                &config.extra_permissions,
             ),
             _ => None,
         };
@@ -573,7 +585,7 @@ mod minted_token_tests {
             r#"{"plugin_id":"ai","permissions":["network","secrets"],"ipc_targets":["speech"]}"#,
         )
         .unwrap();
-        let t = minted_plugin_token(M, "vynkor", "ai", &dir.path().join("ai")).unwrap();
+        let t = minted_plugin_token(M, "vynkor", "ai", &dir.path().join("ai"), &[]).unwrap();
         let claims = JwtValidator::with_audience(M, Some("vynkor".into()))
             .validate(&t)
             .unwrap();
@@ -587,9 +599,23 @@ mod minted_token_tests {
     }
 
     #[test]
+    fn the_operators_extra_permissions_join_without_doubling() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(
+            dir.path().join("plugin.json"),
+            r#"{"plugin_id":"automations","permissions":["storage"]}"#,
+        )
+        .unwrap();
+        let extra = ["PERMISSION_STORAGE", "PERMISSION_NETWORK"].map(String::from);
+        let t = minted_plugin_token(M, "vynkor", "a", &dir.path().join("a"), &extra).unwrap();
+        let claims = JwtValidator::new(M).validate(&t).unwrap();
+        assert_eq!(claims.permissions, ["storage", "PERMISSION_NETWORK"]);
+    }
+
+    #[test]
     fn no_manifest_means_no_permissions_not_no_token() {
         let dir = tempfile::tempdir().unwrap();
-        let t = minted_plugin_token(M, "vynkor", "x", &dir.path().join("x")).unwrap();
+        let t = minted_plugin_token(M, "vynkor", "x", &dir.path().join("x"), &[]).unwrap();
         let claims = JwtValidator::new(M).validate(&t).unwrap();
         assert!(claims.permissions.is_empty() && claims.ipc_targets.is_empty());
     }
@@ -597,6 +623,6 @@ mod minted_token_tests {
     #[test]
     fn a_short_secret_mints_nothing() {
         let dir = tempfile::tempdir().unwrap();
-        assert!(minted_plugin_token(b"short", "vynkor", "x", &dir.path().join("x")).is_none());
+        assert!(minted_plugin_token(b"short", "vynkor", "x", &dir.path().join("x"), &[]).is_none());
     }
 }

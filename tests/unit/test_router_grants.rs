@@ -16,7 +16,8 @@ use vynkor::ipc::messages::IncomingMessage;
 use vynkor::ipc::protocol::{MessageRouter, RouterContext};
 use vynkor::plugins::registry::PluginRegistry;
 use vynkor::proto::vynkor::{
-    envelope, CommandStatus, Envelope, KernelCommand, PluginManifest, PluginRegister,
+    envelope, ActionRequest, ActionStatus, CommandStatus, Envelope, KernelCommand, PermissionType,
+    PluginManifest, PluginRegister,
 };
 
 const MASTER: &str = "k3-master-secret-0123456789abcdef";
@@ -41,23 +42,26 @@ fn kernel_frame(env: Envelope) -> Frame {
 struct Fx {
     router_tx: mpsc::Sender<IncomingMessage>,
     store: Arc<DeviceStore>,
+    registry: Arc<PluginRegistry>,
     _dir: tempfile::TempDir,
 }
 
 fn fx() -> Fx {
     let dir = tempfile::tempdir().unwrap();
     let store = Arc::new(DeviceStore::new(dir.path(), MASTER));
+    let registry = Arc::new(PluginRegistry::new());
     let (tx, rx) = mpsc::channel::<IncomingMessage>(16);
     tokio::spawn(MessageRouter::run_with_context(
         rx,
         RouterContext {
             device_store: Some(Arc::clone(&store)),
-            ..RouterContext::new(Arc::new(PluginRegistry::new()), Arc::new(EventBus::new()))
+            ..RouterContext::new(Arc::clone(&registry), Arc::new(EventBus::new()))
         },
     ));
     Fx {
         router_tx: tx,
         store,
+        registry,
         _dir: dir,
     }
 }
@@ -229,4 +233,101 @@ async fn plugin_connection_kernel_command_unchanged() {
         command(&fx, &mut plain, "list_plugins").await,
         CommandStatus::CommandOk
     );
+}
+
+/// Two actions of one provider: `weather_now` needs network of its caller,
+/// `secret_get` needs secrets.
+fn provider(fx: &Fx) -> mpsc::Receiver<Outbound> {
+    let (tx, rx) = mpsc::channel::<Outbound>(16);
+    let manifest = PluginManifest {
+        permissions: vec!["PERMISSION_NETWORK".into(), "PERMISSION_SECRETS".into()],
+        actions: vec!["weather_now".into(), "secret_get".into()],
+        ..Default::default()
+    };
+    fx.registry
+        .register("host-tools".into(), 99, manifest, tx, "", "")
+        .unwrap();
+    fx.registry.set_action_requirements(
+        "host-tools".into(),
+        [
+            ("weather_now".into(), PermissionType::PermissionNetwork),
+            ("secret_get".into(), PermissionType::PermissionSecrets),
+        ]
+        .into(),
+    );
+    rx
+}
+
+/// True when the call got to the provider, false when the caller was refused.
+async fn reaches(
+    fx: &Fx,
+    c: &mut Conn,
+    provider: &mut mpsc::Receiver<Outbound>,
+    action: &str,
+) -> bool {
+    let env = Envelope {
+        payload: Some(envelope::Payload::ActionRequest(ActionRequest {
+            action_id: "a".into(),
+            action: action.into(),
+            params_json: b"{}".to_vec(),
+            timeout_ms: 1000,
+            ..Default::default()
+        })),
+        ..Default::default()
+    };
+    send(fx, c, env).await;
+    tokio::select! {
+        biased;
+        got = provider.recv() => got.is_some(),
+        env = next_envelope(c) => match env.payload {
+            Some(envelope::Payload::ActionResponse(r)) => {
+                assert_eq!(r.status, ActionStatus::ActionPermissionDeny as i32, "{}", r.error);
+                false
+            }
+            other => panic!("expected a response, got {other:?}"),
+        },
+    }
+}
+
+#[tokio::test]
+async fn host_network_lets_a_device_reach_network_actions_and_only_those() {
+    let fx = fx();
+    let mut tools = provider(&fx);
+    fx.store
+        .issue("pc", "p", 3600, Some(&Preset::Owner.grants()))
+        .unwrap();
+    let mut c = register(&fx, 1, "pc", "pc", false).await;
+    assert!(
+        !reaches(&fx, &mut c, &mut tools, "weather_now").await,
+        "no preset carries it, not even owner"
+    );
+
+    let mut g = Preset::Guest.grants();
+    g.insert(Grant::HostNetwork);
+    fx.store.set_grants("pc", &g).unwrap();
+    assert!(reaches(&fx, &mut c, &mut tools, "weather_now").await);
+    assert!(
+        !reaches(&fx, &mut c, &mut tools, "secret_get").await,
+        "one grant is one permission"
+    );
+
+    // taken back on the open connection
+    fx.store.set_grants("pc", &Preset::Owner.grants()).unwrap();
+    assert!(!reaches(&fx, &mut c, &mut tools, "weather_now").await);
+}
+
+#[tokio::test]
+async fn host_network_is_worth_nothing_without_a_live_device() {
+    let fx = fx();
+    let mut tools = provider(&fx);
+    let g = [Grant::HostNetwork].into();
+    fx.store.issue("pc", "p", 3600, Some(&g)).unwrap();
+    let mut device = register(&fx, 1, "pc", "pc", false).await;
+    // a local plugin that only has the same name is not the device
+    let mut local = register(&fx, 2, "notes", "", false).await;
+    assert!(reaches(&fx, &mut device, &mut tools, "weather_now").await);
+    assert!(!reaches(&fx, &mut local, &mut tools, "weather_now").await);
+
+    fx.store.set_revoked("pc", true).unwrap();
+    assert!(!reaches(&fx, &mut device, &mut tools, "weather_now").await);
 }

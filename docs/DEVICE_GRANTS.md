@@ -15,6 +15,7 @@ open connection on its next request. No re-pair is needed.
 | `plugins.control` | start / stop / restart plugins |
 | `plugins.install` | reserved — the install API is a separate change, no route uses it yet |
 | `devices.manage` | list connected devices, mint pairing tickets |
+| `host.network` | call host actions that need `PERMISSION_NETWORK` of their caller: weather, search, `http_request` |
 
 ## Presets
 
@@ -22,11 +23,16 @@ open connection on its next request. No re-pair is needed.
 |---|---|
 | `guest` | none — the device can only talk to the agent |
 | `user` | `plugins.view`, `plugins.logs`, `plugins.control` |
-| `owner` | all five |
+| `owner` | all except `host.network` |
 
 Devices paired before K3 have no `grants` field and are treated as `user`.
-A grant string in `devices.json` that is not one of the five is ignored with a
+A grant string in `devices.json` that the kernel does not know is ignored with a
 warning; the rest of the record keeps working.
+
+No preset has `host.network`: through it a device sends requests from the
+host's address, its home network included, so it is given by name
+(`vyn device grants <id> --add host.network`). It is read on every call, so it
+needs no new pairing and ends at once when removed.
 
 ## Route / command to grant
 
@@ -44,7 +50,7 @@ warning; the rest of the record keeps working.
 | `health_check` | none |
 | `list_plugins`, `get_manifest` | `plugins.view` |
 | `list_devices` | `devices.manage` |
-| `reload_config` and any other command | all grants (owner) |
+| `reload_config` and any other command | all grants of `owner` |
 
 A "device caller" is a JWT whose `sub` (HTTP) or registered `device_id` (IPC/WS)
 has a row in the device store. Anything else keeps the pre-K3 rules.
