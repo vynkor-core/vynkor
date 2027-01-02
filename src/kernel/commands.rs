@@ -152,6 +152,7 @@ impl CommandHandler {
                             "plugin_id": e.plugin_id,
                             "state": crate::plugins::registry::plugin_state_str(&e.state),
                             "actions": e.manifest.actions,
+                            "action_permissions": registry.action_permissions(&e.plugin_id),
                         })
                     })
                     .collect();
@@ -166,6 +167,7 @@ impl CommandHandler {
                                 "plugin_id": d.plugin_id,
                                 "state": "dormant",
                                 "actions": d.action_specs.iter().map(|s| &s.name).collect::<Vec<_>>(),
+                                "action_permissions": registry.action_permissions(&d.plugin_id),
                             })
                         }),
                 );

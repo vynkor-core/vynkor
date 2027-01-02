@@ -66,7 +66,7 @@ pub fn command_grants(command: &str) -> Grants {
         "health_check" => Grants::new(),
         "list_plugins" | "get_manifest" => [Grant::PluginsView].into_iter().collect(),
         "list_devices" => [Grant::DevicesManage].into_iter().collect(),
-        _ => Grant::ALL.into_iter().collect(),
+        _ => Grant::CONTROL.into_iter().collect(),
     }
 }
 
@@ -413,6 +413,37 @@ impl MessageRouter {
             return Some(format!("{sender_id} lacks PERMISSION_KERNEL_ADMIN"));
         }
         None
+    }
+
+    /// T-19 for the requester: its own permission, or for a paired device the
+    /// `host.network` grant. The grant is read on every call, like the others,
+    /// so taking it back works on a connection that is already open.
+    fn requester_may(
+        registry: &PluginRegistry,
+        device_store: Option<&crate::auth::device_store::DeviceStore>,
+        sender_id: &str,
+        perm: PermissionType,
+    ) -> bool {
+        if check_permission(registry, sender_id, perm).is_ok() {
+            return true;
+        }
+        if perm != PermissionType::PermissionNetwork {
+            return false;
+        }
+        let Some(store) = device_store else {
+            return false;
+        };
+        let Some(device_id) = registry
+            .get(sender_id)
+            .map(|e| e.device_id.clone())
+            .filter(|d| !d.is_empty())
+        else {
+            return false;
+        };
+        store.record(&device_id).ok().flatten().is_some_and(|row| {
+            row.status(now_unix_secs()) == DeviceStatus::Active
+                && record_grants(&row).contains(&Grant::HostNetwork)
+        })
     }
 
     async fn handle_kernel_message(
@@ -999,7 +1030,12 @@ impl MessageRouter {
                             .is_some_and(|perm| {
                                 (provider_live
                                     && check_permission(registry, &provider_id, perm).is_err())
-                                    || check_permission(registry, &sender_id, perm).is_err()
+                                    || !Self::requester_may(
+                                        registry,
+                                        device_store,
+                                        &sender_id,
+                                        perm,
+                                    )
                             }) =>
                     {
                         Some(ActionStatus::ActionPermissionDeny)

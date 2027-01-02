@@ -56,6 +56,13 @@ pub struct PluginDef {
     /// Empty list means "allow all declared permissions" (no restriction).
     #[serde(default)]
     pub permissions: Vec<String>,
+    /// Permissions this plugin gets besides those in its plugin.json: the
+    /// operator's own decision, e.g. `[network]` for `automations`, whose
+    /// rules call actions of other plugins. They go into the token the kernel
+    /// makes for the plugin; a non-empty `permissions:` list still limits them.
+    /// The plugin must ask for them when it registers on a kernel without auth.
+    #[serde(default)]
+    pub extra_permissions: Vec<String>,
     /// Landlock filesystem ceiling for sandboxed plugins (R9-03): `full`
     /// (no restriction, default), `read-only`, or `none`. Only enforced when
     /// `sandbox: true` and the kernel supports Landlock.

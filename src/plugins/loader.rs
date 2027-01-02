@@ -1,10 +1,10 @@
-use crate::auth::permissions::normalize_permission;
+use crate::auth::permissions::{normalize_permission, resolve_permission};
 use crate::events::bus::EventBus;
 use crate::plugins::lazy_manifest::action_specs_from_manifest_json;
 use crate::plugins::manager::PluginManager;
 use crate::plugins::registry::DormantPlugin;
 use crate::plugins::supervisor::{PluginConfig, RestartPolicy};
-use crate::proto::vynkor::ActionSpec;
+use crate::proto::vynkor::{ActionSpec, PermissionType};
 use crate::utils::config::PluginDef;
 use crate::utils::errors::VynkorError;
 use std::collections::{HashMap, HashSet, VecDeque};
@@ -55,6 +55,7 @@ impl PluginLoader {
                 }
                 declared
             },
+            extra_permissions: extra_permissions(def),
             grace_seconds: def.grace_seconds,
             max_procs: def.max_procs,
             max_vmem_mb: def.max_vmem_mb,
@@ -350,10 +351,27 @@ pub fn subscribable_events(def: &PluginDef) -> Vec<String> {
     out
 }
 
+/// The operator's `extra_permissions`, by their protocol names.
+fn extra_permissions(def: &PluginDef) -> Vec<String> {
+    def.extra_permissions
+        .iter()
+        .filter_map(|p| match resolve_permission(p) {
+            // it runs the kernel: a line in a drop-in is too little for that
+            Some(PermissionType::PermissionKernelAdmin) => {
+                warn!(id = %def.id, "extra_permissions: kernel_admin is never granted this way — ignored");
+                None
+            }
+            Some(known) => Some(known.as_str_name().to_string()),
+            None => {
+                warn!(id = %def.id, value = %p, "extra_permissions: unknown permission — ignored");
+                None
+            }
+        })
+        .collect()
+}
+
 /// plugin.json lists `PERMISSION_NETWORK` among its permissions.
 pub(crate) fn declares_network(manifest: &serde_json::Value) -> bool {
-    use crate::auth::permissions::resolve_permission;
-    use crate::proto::vynkor::PermissionType;
     manifest["permissions"].as_array().is_some_and(|p| {
         p.iter()
             .filter_map(|v| v.as_str())
@@ -489,6 +507,19 @@ pub fn validate_plugin_def(def: &PluginDef) -> Result<Option<InstallManifest>, V
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn extra_permissions_are_resolved_and_never_admin() {
+        let def: PluginDef = serde_yaml::from_str(
+            "id: automations\nbinary: /x/automations\n\
+             extra_permissions: [network, PERMISSION_AUDIO, kernel_admin, nonsense]\n",
+        )
+        .unwrap();
+        assert_eq!(
+            PluginLoader::config_from_def(&def).extra_permissions,
+            ["PERMISSION_NETWORK", "PERMISSION_AUDIO"]
+        );
+    }
 
     #[test]
     fn collisions_found_against_any_declarer_but_self() {

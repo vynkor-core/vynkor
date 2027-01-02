@@ -89,6 +89,11 @@ Denied by:
   controller; without one the kernel warns and the plugin runs uncapped.
 - Permissions default-deny + `ipc_targets` allowlist: it reaches only
   explicitly named targets.
+- `extra_permissions` in the drop-in adds to what plugin.json declares. It is
+  the operator's decision, written in the config the kernel trusts anyway;
+  `kernel_admin` is refused there. A plugin that acts for others with it
+  (`automations`) must ask about each such act itself: `list_plugins` tells it
+  which permission an action needs (`action_permissions`).
 - Event subscriptions are allowlisted for config-declared plugins: plugin.json
   `events`, the operator's `allowed_events`, plus `system.*` and the plugin's
   own `plugin.<id>.*`. A plugin cannot subscribe to `*` (or another plugin's

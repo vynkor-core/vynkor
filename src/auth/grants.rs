@@ -13,12 +13,26 @@ pub enum Grant {
     PluginsControl,
     PluginsInstall,
     DevicesManage,
+    /// Its calls may reach host actions that go to the internet for it
+    /// (weather, search, `http_request`), as if it had `PERMISSION_NETWORK`.
+    HostNetwork,
 }
 
 pub type Grants = BTreeSet<Grant>;
 
 impl Grant {
-    pub const ALL: [Grant; 5] = [
+    pub const ALL: [Grant; 6] = [
+        Grant::PluginsView,
+        Grant::PluginsLogs,
+        Grant::PluginsControl,
+        Grant::PluginsInstall,
+        Grant::DevicesManage,
+        Grant::HostNetwork,
+    ];
+
+    /// Control over the host itself: what an owner has. `host.network` is not
+    /// part of it and is only ever given by name.
+    pub const CONTROL: [Grant; 5] = [
         Grant::PluginsView,
         Grant::PluginsLogs,
         Grant::PluginsControl,
@@ -33,6 +47,7 @@ impl Grant {
             Grant::PluginsControl => "plugins.control",
             Grant::PluginsInstall => "plugins.install",
             Grant::DevicesManage => "devices.manage",
+            Grant::HostNetwork => "host.network",
         }
     }
 
@@ -89,7 +104,7 @@ impl Preset {
             ]
             .into_iter()
             .collect(),
-            Preset::Owner => Grant::ALL.into_iter().collect(),
+            Preset::Owner => Grant::CONTROL.into_iter().collect(),
         }
     }
 }
