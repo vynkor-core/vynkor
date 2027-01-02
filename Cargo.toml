@@ -80,7 +80,7 @@ governor = "0.10"
 metrics = "0.24"
 metrics-exporter-prometheus = "0.18"
 
-rusqlite = { version = "0.41", features = ["bundled"] }
+rusqlite = { version = "0.44", features = ["bundled"] }
 
 # D-06: bridge WS client (role: client) — the kernel connects outward to the
 # host gateway like any SDK plugin
